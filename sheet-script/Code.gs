@@ -6,7 +6,8 @@
  * last 4 digits match, and only to phones that were connected with the shared code.
  * No plate, code or address is written in this file.
  *
- * @OnlyCurrentDoc
+ * A web app has no "active" spreadsheet, so the sheet is opened by its ID. That needs
+ * the permission for spreadsheets in general, but only the one saved by setup() is opened.
  */
 
 var APP_URL = 'https://syntech-3rror.github.io/e1nstower-p4rk/';
@@ -29,6 +30,28 @@ var LIMIT = {
   keepDays: 90
 };
 
+// ---- The one sheet this script works with ----
+var book = null;
+function book_() {
+  if (book) return book;
+  var id = props_().getProperty('sheet');
+  if (!id) throw new Error('setup() has not been run');
+  book = SpreadsheetApp.openById(id);
+  return book;
+}
+/** Run once from the script editor, with the sheet's own script project open. */
+function setup() {
+  var p = props_();
+  p.setProperty('sheet', SpreadsheetApp.getActiveSpreadsheet().getId());
+  tab_(LOG, LOG_HEAD);
+  tab_(ALERTS, ALERT_HEAD);
+  phonesSheet_();
+  // Connections that were interrupted before the phone was written to the sheet.
+  for (var id in tokens_()) if (!phone_(id)) p.deleteProperty('p_' + id);
+  var list = cars_();
+  console.log('준비 완료. 명단 ' + list.cars.length + '대, 읽지 못한 줄 ' + list.broken + '개, 공용 코드 ' + (p.getProperty('code') ? '있음' : '없음'));
+}
+
 // ---- Web app ----
 function doGet() {
   return ContentService.createTextOutput('아인스타워 차량 확인 조회용 주소입니다. 앱의 연결 링크로 열어 주세요.');
@@ -38,6 +61,10 @@ function doPost(e) {
   var out;
   try {
     var req = JSON.parse(e.postData.contents);
+    try { book_(); } catch (err) {
+      console.error(err);
+      return json_({ error: 'sheet' });
+    }
     var lock = LockService.getScriptLock();
     if (!lock.tryLock(15000)) out = { error: 'busy' };
     else {
@@ -50,8 +77,9 @@ function doPost(e) {
     console.error(err);
     out = { error: 'server' };
   }
-  return ContentService.createTextOutput(JSON.stringify(out)).setMimeType(ContentService.MimeType.JSON);
+  return json_(out);
 }
+function json_(o) { return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); }
 
 function login_(req) {
   var cache = CacheService.getScriptCache(), p = props_();
@@ -81,13 +109,13 @@ function login_(req) {
   }
   var n = Number(p.getProperty('lastPhone') || 0) + 1, id = '폰 ' + n, token = random_(40);
   p.setProperty('lastPhone', String(n));
-  p.setProperty('p_' + id, hash_(token));
   // The first phone after a code is set belongs to the owner and receives the alerts.
   var sheet = phonesSheet_();
   add_(sheet, [id, kind_(req.device), '사용', !connected ? '받음' : '', stamp_('yyyy-MM-dd HH:mm'), '', '']);
   var pick = function (a) { return SpreadsheetApp.newDataValidation().requireValueInList(a, true).build(); };
   sheet.getRange(sheet.getLastRow(), 3).setDataValidation(pick(['사용', '차단']));
   sheet.getRange(sheet.getLastRow(), 4).setDataValidation(pick(['받음']));
+  p.setProperty('p_' + id, hash_(token)); // last, so a failure above leaves no half-connected phone
   if (connected) alert_(id, '새 폰이 연결됐습니다. 아는 입주민의 폰인지 확인해 주세요.');
   return { token: token, name: id, alerts: pending_(phone_(id)) };
 }
@@ -138,7 +166,7 @@ function find_(req) {
 
 // ---- Registered cars ----
 function cars_() {
-  var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(LIST), cars = [], broken = 0;
+  var sheet = book_().getSheetByName(LIST), cars = [], broken = 0;
   if (!sheet) return { cars: cars, broken: 1 };
   sheet.getDataRange().getDisplayValues().slice(1).forEach(function (r) {
     var raw = String(r[1] || '').trim();
@@ -170,7 +198,7 @@ function phone_(id) {
   return null; // a deleted row blocks the phone
 }
 function tab_(name, head) {
-  var ss = SpreadsheetApp.getActiveSpreadsheet(), sheet = ss.getSheetByName(name);
+  var ss = book_(), sheet = ss.getSheetByName(name);
   if (sheet) return sheet;
   sheet = ss.insertSheet(name, ss.getNumSheets());
   sheet.getRange(1, 1, sheet.getMaxRows(), head.length).setNumberFormat('@');
@@ -277,17 +305,38 @@ function menuCode() {
       '쓰고 싶은 코드를 4자 이상으로 넣어 주세요. 길고 글자가 섞일수록 안전합니다. 비워 두면 추측하기 어려운 코드를 자동으로 만듭니다.');
     if (code === null) return;
     if (!code) { var r = random_(10); code = r.slice(0, 5) + '-' + r.slice(5); }
-    var c = cleanCode_(code);
-    if (c.length < 4 || /^(.)\1+$/.test(c)) say_('너무 짧거나 쉬운 코드입니다. 같은 글자만 반복하지 말고 4자 이상으로 넣어 주세요.');
-    else if (hash_(c) === old) say_('지금 쓰는 코드와 같습니다. 다른 코드를 넣어 주세요.');
-    else break;
+    var problem = codeProblem_(code);
+    if (!problem) break;
+    say_(problem);
   }
+  saveCode_(code);
+  box_('연결 정보', '<p>이 창을 닫으면 코드는 다시 볼 수 없습니다. 먼저 내 폰을 연결한 뒤, 입주민에게 링크와 코드를 따로 보내 주세요.</p>' + field_('연결 링크', link_()) + field_('공용 확인 코드', code));
+}
+/**
+ * The same without the sheet menu, for browsers that only show the mobile sheet:
+ * add a script property "new_code" in the project settings, then run this from the editor.
+ */
+function changeCode() {
+  var p = props_(), code = p.getProperty('new_code');
+  p.deleteProperty('new_code');
+  if (!code) throw new Error('스크립트 속성 new_code에 새 코드를 먼저 넣어 주세요.');
+  var problem = codeProblem_(code);
+  if (problem) throw new Error(problem);
+  saveCode_(code);
+  console.log('공용 코드를 바꿨습니다. 연결된 폰은 모두 끊겼습니다.');
+}
+function codeProblem_(code) {
+  var c = cleanCode_(code);
+  if (c.length < 4 || /^(.)\1+$/.test(c)) return '너무 짧거나 쉬운 코드입니다. 같은 글자만 반복하지 말고 4자 이상으로 넣어 주세요.';
+  return hash_(c) === props_().getProperty('code') ? '지금 쓰는 코드와 같습니다. 다른 코드를 넣어 주세요.' : '';
+}
+function saveCode_(code) {
+  var p = props_();
   // Every phone connected with the old code stops working at once.
   for (var id in tokens_()) p.deleteProperty('p_' + id);
   p.setProperty('code', hash_(cleanCode_(code)));
   var sheet = phonesSheet_();
   if (sheet.getLastRow() > 1) sheet.getRange(2, 1, sheet.getLastRow() - 1, PHONE_HEAD.length).clearContent();
-  box_('연결 정보', '<p>이 창을 닫으면 코드는 다시 볼 수 없습니다. 먼저 내 폰을 연결한 뒤, 입주민에게 링크와 코드를 따로 보내 주세요.</p>' + field_('연결 링크', link_()) + field_('공용 확인 코드', code));
 }
 function menuLink() {
   if (!link_()) return say_('먼저 "① 웹 앱 주소 넣기"를 해 주세요.');
