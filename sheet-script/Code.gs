@@ -2,8 +2,9 @@
  * Lookup service for the private registered-car sheet.
  *
  * Bound to the sheet. Deploy as a web app: execute as "Me", access "Anyone".
- * The sheet itself stays private. This script answers only with the cars whose
- * last 4 digits match, and only to phones that were connected with the shared code.
+ * The sheet itself stays private. This script answers only phones that were
+ * connected with the shared code. The owner's phone gets the matching cars with their units.
+ * Every other phone only learns whether a plate is registered: no unit and no plate is sent to it.
  * No plate, code or address is written in this file.
  *
  * A web app has no "active" spreadsheet, so the sheet is opened by its ID. That needs
@@ -13,7 +14,7 @@
 var APP_URL = 'https://syntech-3rror.github.io/e1nstower-p4rk/';
 var TZ = 'Asia/Seoul';
 var LIST = '명단', PHONES = '연결된 폰', LOG = '사용 기록', ALERTS = '알림';
-var PHONE_HEAD = ['폰', '기기', '상태', '알림 받기', '연결한 때', '마지막 사용', '메모'];
+var PHONE_HEAD = ['폰', '기기', '상태', '관리자', '연결한 때', '마지막 사용', '메모'];
 var LOG_HEAD = ['날짜', '폰', '조회', '명단에 없던 조회', '처음', '마지막'];
 var ALERT_HEAD = ['시각', '폰', '내용', '확인함'];
 var LIMIT = {
@@ -45,11 +46,20 @@ function setup() {
   p.setProperty('sheet', SpreadsheetApp.getActiveSpreadsheet().getId());
   tab_(LOG, LOG_HEAD);
   tab_(ALERTS, ALERT_HEAD);
-  phonesSheet_();
+  var sheet = phonesSheet_();
+  // Sheets made before the owner's phone had its own column name.
+  if (sheet.getRange(1, 4).getDisplayValue() === '알림 받기') {
+    sheet.getRange(1, 4).setValue('관리자');
+    for (var row = 2; row <= sheet.getLastRow(); row++) {
+      var was = sheet.getRange(row, 4).getDisplayValue().trim();
+      sheet.getRange(row, 4).setDataValidation(yes_()).setValue(was === '받음' ? '예' : '');
+    }
+  }
   // Connections that were interrupted before the phone was written to the sheet.
   for (var id in tokens_()) if (!phone_(id)) p.deleteProperty('p_' + id);
   var list = cars_();
-  console.log('준비 완료. 명단 ' + list.cars.length + '대, 읽지 못한 줄 ' + list.broken + '개, 공용 코드 ' + (p.getProperty('code') ? '있음' : '없음'));
+  var owners = sheet.getDataRange().getDisplayValues().slice(1).filter(function (r) { return r[3].trim() === '예'; }).map(function (r) { return r[0]; });
+  console.log('준비 완료. 호수가 보이는 폰: ' + (owners.join(', ') || '없음') + '. 명단 ' + list.cars.length + '대, 읽지 못한 줄 ' + list.broken + '개, 공용 코드 ' + (p.getProperty('code') ? '있음' : '없음'));
 }
 
 // ---- Web app ----
@@ -109,12 +119,11 @@ function login_(req) {
   }
   var n = Number(p.getProperty('lastPhone') || 0) + 1, id = '폰 ' + n, token = random_(40);
   p.setProperty('lastPhone', String(n));
-  // The first phone after a code is set belongs to the owner and receives the alerts.
+  // The first phone after a code is set belongs to the owner: it sees units and receives the alerts.
   var sheet = phonesSheet_();
-  add_(sheet, [id, kind_(req.device), '사용', !connected ? '받음' : '', stamp_('yyyy-MM-dd HH:mm'), '', '']);
-  var pick = function (a) { return SpreadsheetApp.newDataValidation().requireValueInList(a, true).build(); };
-  sheet.getRange(sheet.getLastRow(), 3).setDataValidation(pick(['사용', '차단']));
-  sheet.getRange(sheet.getLastRow(), 4).setDataValidation(pick(['받음']));
+  add_(sheet, [id, kind_(req.device), '사용', !connected ? '예' : '', stamp_('yyyy-MM-dd HH:mm'), '', '']);
+  sheet.getRange(sheet.getLastRow(), 3).setDataValidation(pick_(['사용', '차단']));
+  sheet.getRange(sheet.getLastRow(), 4).setDataValidation(yes_());
   p.setProperty('p_' + id, hash_(token)); // last, so a failure above leaves no half-connected phone
   if (connected) alert_(id, '새 폰이 연결됐습니다. 아는 입주민의 폰인지 확인해 주세요.');
   return { token: token, name: id, alerts: pending_(phone_(id)) };
@@ -158,9 +167,18 @@ function find_(req) {
   // "near" only says that some registered plate is 1 or 2 characters away. It never says which.
   var front = req.front || {}, read = String(front.num || '') + String(front.letter || '') + last4;
   var near = /^\d{2,3}[가-힣]\d{4}$/.test(read) && list.cars.some(function (c) { return distance_(c.num + c.letter + c.last4, read) <= 2; });
-  return {
+  if (phone.owner) return {
     cars: cands.map(function (c) { return { unit: c.unit, plate: c.plate }; }),
     near: near, alerts: pending_(phone)
+  };
+  // Residents: one word. "last4" means that no front part was given to compare.
+  var given = ['region', 'num', 'letter'].filter(function (k) { return front[k]; });
+  var same = cands.filter(function (c) { return given.every(function (k) { return String(front[k]) === c[k]; }); });
+  return {
+    result: !cands.length ? 'none' : !same.length ? 'differs' : given.length ? 'match' : 'last4',
+    near: near,
+    // The list itself may have a misprinted front part, so a difference proves less.
+    odd: !same.length && cands.some(function (c) { return c.num.length > 3; })
   };
 }
 
@@ -172,7 +190,7 @@ function cars_() {
     var raw = String(r[1] || '').trim();
     if (!raw) return; // a unit without a car
     var m = raw.normalize('NFC').replace(/[\s·.\-]/g, '').match(/^([가-힣]{2,})?(\d+)([가-힣])(\d{4})$/);
-    if (m && String(r[0]).trim()) cars.push({ unit: String(r[0]).trim().replace(/호$/, ''), plate: raw, num: m[2], letter: m[3], last4: m[4] });
+    if (m && String(r[0]).trim()) cars.push({ unit: String(r[0]).trim().replace(/호$/, ''), plate: raw, region: m[1] || '', num: m[2], letter: m[3], last4: m[4] });
     else broken++;
   });
   return { cars: cars, broken: broken };
@@ -194,7 +212,7 @@ function tokens_() {
 function phone_(id) {
   var rows = phonesSheet_().getDataRange().getDisplayValues();
   for (var i = 1; i < rows.length; i++) if (rows[i][0] === id)
-    return { id: id, row: i + 1, state: rows[i][2].trim(), alerts: rows[i][3].trim() === '받음' };
+    return { id: id, row: i + 1, state: rows[i][2].trim(), owner: rows[i][3].trim() === '예' };
   return null; // a deleted row blocks the phone
 }
 function tab_(name, head) {
@@ -206,6 +224,8 @@ function tab_(name, head) {
   sheet.setFrozenRows(1);
   return sheet;
 }
+function pick_(list) { return SpreadsheetApp.newDataValidation().requireValueInList(list, true).build(); }
+function yes_() { return pick_(['예']); }
 function phonesSheet_() { return tab_(PHONES, PHONE_HEAD); }
 
 function cleanCode_(s) { return String(s || '').normalize('NFC').replace(/[\s\-]/g, '').toUpperCase(); }
@@ -263,9 +283,9 @@ function alertOnce_(id, kind, text) {
   p.setProperty(key, day);
   alert_(id, text);
 }
-// Number of alerts not checked yet. Only phones that receive alerts get it.
+// Number of alerts not checked yet. Only the owner's phone gets it.
 function pending_(phone) {
-  if (!phone.alerts) return 0;
+  if (!phone.owner) return 0;
   return tab_(ALERTS, ALERT_HEAD).getDataRange().getDisplayValues().slice(1)
     .filter(function (r) { return r[0] && !r[3].trim(); }).length;
 }

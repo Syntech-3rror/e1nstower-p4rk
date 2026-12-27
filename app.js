@@ -3,7 +3,7 @@
 const $ = id => document.getElementById(id);
 const out = $('result'), front = $('front'), last4 = $('last4');
 let turn = 0;             // goes up with every new question, so late answers are dropped
-let found = null;         // answer for the last 4 digits being shown: { last4, cars }
+let found = null;         // answer for the last 4 digits being shown: { last4, cars } or { last4, front, result }
 let photoUrl = '';
 let timer = 0;
 
@@ -51,7 +51,7 @@ const frontText = f => (f.region ? f.region + ' ' : '') + f.num + f.letter;
 const oddNote = car => car.num.length > 3
   ? `현황표에 앞자리가 ${car.num.length}자리(${car.num})로 적혀 있어 잘못 적힌 번호일 수 있습니다. 실제 번호판과 비교해 주세요.` : '';
 
-// ---- Private list: only matching cars are ever sent to this phone ----
+// ---- Private list: the owner's phone gets matching cars, other phones only a result ----
 const store = {
   get: k => { try { return localStorage.getItem(k) || ''; } catch { return ''; } },
   set: (k, v) => { try { v ? localStorage.setItem(k, v) : localStorage.removeItem(k); } catch {} }
@@ -70,8 +70,10 @@ const askSheet = async body => {
   finally { clearTimeout(wait); }
 };
 const find = async (digits, read) => {
-  const d = await askSheet({ action: 'find', token: store.get('token'), last4: digits, front: read && { num: read.num, letter: read.letter } });
+  const d = await askSheet({ action: 'find', token: store.get('token'), last4: digits, front: read && { region: read.region, num: read.num, letter: read.letter } });
   if (d.error) throw d.error;
+  if (['match', 'last4', 'differs', 'none'].includes(d.result))
+    return { last4: digits, front: read ? frontText(read) : '', result: d.result, near: !!d.near, odd: !!d.odd };
   const cars = (Array.isArray(d.cars) ? d.cars : []).map(c => ({ unit: String(c.unit), plate: String(c.plate), ...parsePlate(c.plate) }));
   if (!Array.isArray(d.cars) || cars.some(c => c.last4 !== digits)) throw 'server';
   showAlerts(d.alerts);
@@ -110,6 +112,18 @@ const showConfirm = (cands, given, typed, fromPhoto) => {
     btn(list.length > 1 ? '둘 다 아니에요' : '아니에요, 다른 차예요', none, 'ghost'));
 };
 
+// Phones other than the owner's never receive a unit or a plate, only the result.
+const showResult = (got, fromPhoto) => {
+  const typed = squash(got.front), text = (typed ? typed + ' ' : '') + got.last4;
+  if (got.result === 'match') return show('yes', el('h2', '', '등록 차량입니다'), fromPhoto ? shot() : null, plate(text), btn('다음 차 확인', reset, 'ghost'));
+  if (got.result === 'last4') return show('yes', el('h2', '', '등록 차량입니다'), fromPhoto ? shot() : null, plate('···· ' + got.last4),
+    el('p', '', '뒤 4자리로만 확인했습니다. 위에 앞자리와 한글까지 넣으면 더 정확합니다.'), btn('다음 차 확인', reset, 'ghost'));
+  show('ask', el('h2', '', '앞자리가 다릅니다'), fromPhoto ? shot() : null, plate(text),
+    el('p', '', '뒤 4자리는 명단에 있지만 앞자리가 달라 등록으로 확정하지 않았습니다. 실제 번호판을 다시 봐 주세요.'),
+    got.odd ? el('p', '', '명단에 앞자리가 잘못 적혀 있을 수도 있습니다. 관리자에게 확인해 주세요.') : null,
+    btn('앞자리 다시 입력', () => { front.value = ''; front.focus(); }), btn('다음 차 확인', reset, 'ghost'));
+};
+
 const PROBLEMS = {
   offline: '인터넷에 연결되어 있지 않습니다. 연결을 확인하고 다시 시도해 주세요.',
   network: '명단에 연결하지 못했습니다. 인터넷 연결을 확인하고 다시 시도해 주세요.',
@@ -139,16 +153,18 @@ const lookup = async (fromPhoto = false) => {
   if (whole) { front.value = frontText(whole); last4.value = whole.last4; }
   const digits = last4.value, mine = ++turn;
   if (digits.length !== 4) { out.replaceChildren(); return; }
-  if (found?.last4 !== digits) {
+  const typed = squash(front.value);
+  if (found?.last4 !== digits || !found.cars && found.front !== typed) {
     showWaiting();
     try {
-      const got = await find(digits);
+      // An unreadable front part is sent as a mismatch, never dropped.
+      const got = await find(digits, typed ? parseFront(typed) || { region: '?', num: '', letter: '' } : null);
       if (mine !== turn) return;
-      found = got;
+      found = got.cars ? got : { ...got, front: typed };
     } catch (code) { if (mine === turn) showProblem(code, () => lookup(fromPhoto)); return; }
   }
-  const typed = squash(front.value);
-  if (!found.cars.length) return showNone((typed ? typed + ' ' : '') + digits,
+  if (found.result && found.result !== 'none') return showResult(found, fromPhoto);
+  if (!found.cars?.length) return showNone((typed ? typed + ' ' : '') + digits,
     `뒤 4자리가 ${digits}인 등록 차량이 없습니다. 입력한 번호가 맞는지 한 번 더 봐 주세요.`, false);
   showConfirm(found.cars, parseFront(typed), typed, fromPhoto);
 };
@@ -280,7 +296,11 @@ const judge = async p => {
   try { got = await find(read.last4, frontOk ? read : null); }
   catch (code) { if (mine === turn) showProblem(code, () => judge(p)); return; }
   if (mine !== turn) return;
-  found = got;
+  found = got.cars ? got : { ...got, front: squash(front.value) };
+  if (got.result) {
+    if (got.result !== 'none') return showResult(got, true);
+    got.cars = [];
+  }
   const cands = got.cars;
   if (!frontOk) return cands.length ? showConfirm(cands, null, '', true)
     : toManual('사진에서 앞자리를 확실하게 읽지 못했습니다. 뒤 4자리가 맞는지 확인해 주세요.', read.last4);
