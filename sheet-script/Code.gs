@@ -3,7 +3,8 @@
  *
  * Bound to the sheet. Deploy as a web app: execute as "Me", access "Anyone".
  * The sheet itself stays private. This script answers only phones that were
- * connected with the shared code. The owner's phone gets the matching cars with units and notes.
+ * connected with the shared code, and only when they send a whole plate: the last 4 digits
+ * alone are refused. The owner's phone gets the matching car with its unit and note.
  * Every other phone only learns whether a plate is registered: no unit, plate or note is sent to it.
  * No plate, code or address is written in this file.
  *
@@ -11,7 +12,7 @@
  * the permission for spreadsheets in general, but only the one saved by setup() is opened.
  */
 
-var VERSION = '5';
+var VERSION = '6';
 var APP_URL = 'https://syntech-3rror.github.io/e1nstower-p4rk/';
 var TZ = 'Asia/Seoul';
 var LIST = '명단', PHONES = '연결된 폰', LOG = '사용 기록', ALERTS = '알림';
@@ -33,7 +34,7 @@ var LIMIT = {
 };
 
 var FUNCTIONS = [
-  'book_', 'setup', 'fingerprint_', 'checkApp', 'doGet', 'doPost', 'json_', 'login_', 'find_', 'cars_', 'distance_',
+  'book_', 'setup', 'fingerprint_', 'checkApp', 'doGet', 'doPost', 'json_', 'login_', 'find_', 'cars_',
   'props_', 'tokens_', 'isOwner_', 'phone_', 'tab_', 'pick_', 'yes_', 'phonesSheet_', 'cleanCode_', 'hash_',
   'random_', 'kind_', 'stamp_', 'todayRows_', 'log_', 'add_', 'prune_', 'alert_', 'alertOnce_', 'pending_', 'onOpen',
   'ask_', 'say_', 'link_', 'menuUrl', 'menuCode', 'changeCode', 'codeProblem_', 'saveCode_', 'menuLink', 'menuSeen',
@@ -79,13 +80,19 @@ function fingerprint_() {
   return Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, text.replace(/\s/g, ''), Utilities.Charset.UTF_8)
     .slice(0, 4).map(function (b) { return ('0' + (b & 255).toString(16)).slice(-2); }).join('');
 }
-/** One lookup of 0000 as the owner's phone, through the same path as the app. Run before deploying. */
+/** Lookups as the owner's phone, through the same path as the app. Run before deploying. No plate is written to the log. */
 function checkApp() {
-  var row = phonesSheet_().getDataRange().getDisplayValues().slice(1).filter(isOwner_)[0], real = tokens_;
+  var row = phonesSheet_().getDataRange().getDisplayValues().slice(1).filter(isOwner_)[0], real = tokens_, car = cars_().cars[0];
   if (!row) throw new Error('호수가 보이는 폰이 없습니다.');
+  if (!car) throw new Error('명단에 차가 없습니다.');
+  var ask = function (front) {
+    return JSON.parse(doPost({ postData: { contents: JSON.stringify({ action: 'find', token: 'check', last4: car.last4, front: front }) } }).getContent());
+  };
+  var say = function (r) { return r.cars ? (r.cars.length ? '등록' : '미등록') : r.error === 'bad_request' ? '거절' : r.error; };
   tokens_ = function () { var o = {}; o[row[0]] = hash_('check'); return o; }; // only for this run
   try {
-    console.log('점검 결과: ' + doPost({ postData: { contents: JSON.stringify({ action: 'find', token: 'check', last4: '0000' }) } }).getContent());
+    console.log('점검 결과: 전체 번호 ' + say(ask({ region: car.region, num: car.num, letter: car.letter })) +
+      ', 앞자리만 다른 번호 ' + say(ask({ region: car.region, num: '00', letter: car.letter })) + ', 뒤 4자리만 ' + say(ask(null)));
   } finally { tokens_ = real; }
 }
 
@@ -162,7 +169,9 @@ function login_(req) {
 
 function find_(req) {
   var last4 = String(req.last4 || '');
-  if (!/^\d{4}$/.test(last4)) return { error: 'bad_request' };
+  var front = req.front || {}, region = String(front.region || ''), num = String(front.num || ''), letter = String(front.letter || '');
+  // The last 4 digits alone never get an answer.
+  if (!/^\d{4}$/.test(last4) || !/^\d{1,3}$/.test(num) || !/^[가-힣]$/.test(letter)) return { error: 'bad_request' };
   var hash = hash_(String(req.token || '')), all = tokens_(), id = '';
   for (var k in all) if (all[k] === hash) id = k;
   if (!id) return { error: 'auth' };
@@ -184,33 +193,27 @@ function find_(req) {
   cache.put('r_' + id, JSON.stringify(recent), 600);
 
   var list = cars_();
-  var cands = list.cars.filter(function (c) { return c.last4 === last4; });
+  var same = list.cars.filter(function (c) { return c.num === num && c.letter === letter && c.last4 === last4; });
+  var match = same.filter(function (c) { return c.region === region; });
+  // Everything but the region was given: the app asks for the region instead of saying "not registered".
+  var noRegion = !match.length && same.length > 0 && !region;
   // A list that cannot be read in full must not be used to call a car unregistered.
-  if (!list.cars.length || (!cands.length && list.broken)) return { error: 'list_error' };
+  if (!list.cars.length || (!match.length && !noRegion && list.broken)) return { error: 'list_error' };
 
-  log_(phone, mine, !cands.length);
-  var misses = cands.length ? 0 : Number(cache.get('m_' + id) || 0) + 1;
+  var miss = !match.length && !noRegion;
+  log_(phone, mine, miss);
+  var misses = miss ? Number(cache.get('m_' + id) || 0) + 1 : 0;
   cache.put('m_' + id, String(misses), 3600);
   if (recent.length >= LIMIT.warnBurst) alertOnce_(id, 'burst', '10분 안에 ' + LIMIT.warnBurst + '번 이상 조회했습니다.');
   if (misses >= LIMIT.warnMisses) alertOnce_(id, 'misses', '명단에 없는 번호를 ' + LIMIT.warnMisses + '번 잇달아 조회했습니다.');
   if (today + 1 >= LIMIT.warnDay) alertOnce_(id, 'day', '하루에 ' + LIMIT.warnDay + '번 이상 조회했습니다.');
 
-  // "near" only says that some registered plate is 1 or 2 characters away. It never says which.
-  var front = req.front || {}, read = String(front.num || '') + String(front.letter || '') + last4;
-  var near = /^\d{2,3}[가-힣]\d{4}$/.test(read) && list.cars.some(function (c) { return distance_(c.num + c.letter + c.last4, read) <= 2; });
   if (phone.owner) return {
-    cars: cands.map(function (c) { return { unit: c.unit, plate: c.plate, note: c.note }; }),
-    near: near, alerts: pending_(phone)
+    cars: (noRegion ? same : match).map(function (c) { return { unit: c.unit, plate: c.plate, note: c.note }; }),
+    alerts: pending_(phone)
   };
-  // Residents: one word. "last4" means that no front part was given to compare.
-  var given = ['region', 'num', 'letter'].filter(function (k) { return front[k]; });
-  var same = cands.filter(function (c) { return given.every(function (k) { return String(front[k]) === c[k]; }); });
-  return {
-    result: !cands.length ? 'none' : !same.length ? 'differs' : given.length ? 'match' : 'last4',
-    near: near,
-    // The list itself may have a misprinted front part, so a difference proves less.
-    odd: !same.length && cands.some(function (c) { return c.num.length > 3; })
-  };
+  // Residents: one word.
+  return { result: match.length ? 'match' : noRegion ? 'region' : 'none' };
 }
 
 // ---- Registered cars ----
@@ -225,12 +228,6 @@ function cars_() {
     else broken++;
   });
   return { cars: cars, broken: broken };
-}
-function distance_(a, b) {
-  if (a.length !== b.length) return 99;
-  var n = 0;
-  for (var i = 0; i < a.length; i++) if (a[i] !== b[i]) n++;
-  return n;
 }
 
 // ---- Phones: state in the sheet, token hashes in the script properties ----

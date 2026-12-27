@@ -3,7 +3,7 @@
 const $ = id => document.getElementById(id);
 const out = $('result'), front = $('front'), last4 = $('last4');
 let turn = 0;             // goes up with every new question, so late answers are dropped
-let found = null;         // answer for the last 4 digits being shown: { last4, cars } or { last4, front, result }
+let found = null;         // answer being shown: { key, result, cars }
 let photoUrl = '';
 let timer = 0;
 
@@ -39,19 +39,14 @@ const parsePlate = s => {
   const m = squash(s).match(/^([가-힣]{2,})?(\d+)([가-힣])(\d{4})$/);
   return m && { region: m[1] || '', num: m[2], letter: m[3], last4: m[4] };
 };
-// Optional front part: any of region, digits and letter may be missing.
-const parseFront = s => {
-  const m = squash(s).match(/^([가-힣]{2,})?(\d+)?([가-힣])?$/);
-  return m && { region: m[1] || '', num: m[2] || '', letter: m[3] || '' };
+const plateText = p => (p.region ? p.region + ' ' : '') + p.num + p.letter + ' ' + p.last4;
+// Region, digits, letter and last 4 digits must all be there. Only plates with a region have a single leading digit.
+const wholePlate = (a, b) => {
+  const p = parsePlate(a + b);
+  return p && p.num.length <= 3 && (p.num.length > 1 || p.region) ? p : null;
 };
-// Only the parts that were given are compared.
-const sameFront = (car, f) => !!f && ['region', 'num', 'letter'].every(k => !f[k] || f[k] === car[k]);
-const frontText = f => (f.region ? f.region + ' ' : '') + f.num + f.letter;
-// The printed list has a front part that is longer than real plates allow.
-const oddNote = car => car.num.length > 3
-  ? `현황표에 앞자리가 ${car.num.length}자리(${car.num})로 적혀 있어 잘못 적힌 번호일 수 있습니다. 실제 번호판과 비교해 주세요.` : '';
 
-// ---- Private list: the owner's phone gets matching cars, other phones only a result ----
+// ---- Private list: the owner's phone gets the matching car, other phones only yes or no ----
 const store = {
   get: k => { try { return localStorage.getItem(k) || ''; } catch { return ''; } },
   set: (k, v) => { try { v ? localStorage.setItem(k, v) : localStorage.removeItem(k); } catch {} }
@@ -69,8 +64,9 @@ const askSheet = async body => {
   } catch { return { error: navigator.onLine === false ? 'offline' : 'network' }; }
   finally { clearTimeout(wait); }
 };
-const find = async (digits, read) => {
-  const ask = () => askSheet({ action: 'find', token: store.get('token'), last4: digits, front: read && { region: read.region, num: read.num, letter: read.letter } });
+// Registered means that the whole plate is the same, never only the last 4 digits.
+const find = async p => {
+  const ask = () => askSheet({ action: 'find', token: store.get('token'), last4: p.last4, front: { region: p.region, num: p.num, letter: p.letter } });
   const began = Date.now();
   let d = await ask();
   // Google sometimes answers with an error page once: ask again, unless it was a timeout.
@@ -79,57 +75,28 @@ const find = async (digits, read) => {
     d = await ask();
   }
   if (d.error) throw d.error;
-  if (['match', 'last4', 'differs', 'none'].includes(d.result))
-    return { last4: digits, front: read ? frontText(read) : '', result: d.result, near: !!d.near, odd: !!d.odd };
-  const cars = (Array.isArray(d.cars) ? d.cars : []).map(c => ({ unit: String(c.unit), plate: String(c.plate), note: String(c.note || ''), ...parsePlate(c.plate) }));
-  if (!Array.isArray(d.cars) || cars.some(c => c.last4 !== digits)) throw 'server';
+  if (!Array.isArray(d.cars)) {
+    if (!d.result) throw 'server';
+    return { result: ['match', 'region'].includes(d.result) ? d.result : 'none', cars: [] };
+  }
+  const near = d.cars.map(c => ({ unit: String(c.unit), note: String(c.note || ''), ...parsePlate(c.plate) }))
+    .filter(c => c.num === p.num && c.letter === p.letter && c.last4 === p.last4);
+  const cars = near.filter(c => c.region === p.region);
   showAlerts(d.alerts);
-  return { last4: digits, cars, near: !!d.near };
+  return { result: cars.length ? 'match' : near.length && !p.region ? 'region' : 'none', cars };
 };
 
 // ---- Result screens ----
-const showRegistered = car => show('yes',
-  el('h2', '', '등록 차량입니다'), el('div', 'unit', car.unit + '호'), car.note && el('p', 'note', car.note), plate(car.plate),
-  oddNote(car) && el('p', '', oddNote(car)), btn('다음 차 확인', reset, 'ghost'));
-
-const showNone = (text, why, fromPhoto) => show('no',
-  el('h2', '', '등록 명단에 없습니다'), fromPhoto ? shot() : null, plate(text), el('p', '', why),
-  fromPhoto ? btn('번호가 다르게 읽혔어요', () => toManual(''), '') : null,
-  btn('다음 차 확인', reset, 'ghost'));
-
-const showConfirm = (cands, given, typed, fromPhoto) => {
-  const match = cands.filter(c => !typed || sameFront(c, given));
-  const allDiffer = !match.length;
-  const list = [...match, ...cands.filter(c => !match.includes(c))];
-  const title = allDiffer ? '앞자리가 다릅니다'
-    : list.length > 1 ? `뒤 4자리가 같은 차가 ${list.length}대입니다` : '이 번호가 맞나요?';
-  const none = () => showNone(squash(typed) ? squash(typed) + ' ' + cands[0].last4 : '···· ' + cands[0].last4,
-    '뒤 4자리가 같은 등록 차량은 있지만, 번호 전체가 달라 등록 차량이 아닙니다.', fromPhoto);
-  show('ask', el('h2', '', title), fromPhoto ? shot() : null,
-    allDiffer ? el('p', '', '뒤 4자리는 명단에 있지만 앞자리가 달라 등록으로 확정하지 않았습니다. 실제 번호판을 다시 봐 주세요.')
-      : list.length > 1 ? el('p', '', '실제 번호판과 같은 쪽을 골라 주세요.') : null,
-    ...list.map(c => {
-      const differs = !match.includes(c);
-      return el('div', 'cand',
-        el('div', 'row', plate(c.plate), el('strong', '', c.unit + '호')),
-        c.note && el('p', 'note', c.note),
-        differs ? el('p', '', `${fromPhoto ? '사진' : '입력'}: ${squash(typed)} / 명단: ${frontText(c)}`) : null,
-        oddNote(c) && el('p', '', oddNote(c)),
-        btn(differs ? '실제 번호판은 이 번호예요' : '맞아요', () => showRegistered(c), differs ? 'ghost' : ''));
-    }),
-    btn(list.length > 1 ? '둘 다 아니에요' : '아니에요, 다른 차예요', none, 'ghost'));
-};
-
-// Phones other than the owner's never receive a unit or a plate, only the result.
-const showResult = (got, fromPhoto) => {
-  const typed = squash(got.front), text = (typed ? typed + ' ' : '') + got.last4;
-  if (got.result === 'match') return show('yes', el('h2', '', '등록 차량입니다'), fromPhoto ? shot() : null, plate(text), btn('다음 차 확인', reset, 'ghost'));
-  if (got.result === 'last4') return show('yes', el('h2', '', '등록 차량입니다'), fromPhoto ? shot() : null, plate('···· ' + got.last4),
-    el('p', '', '뒤 4자리로만 확인했습니다. 위에 앞자리와 한글까지 넣으면 더 정확합니다.'), btn('다음 차 확인', reset, 'ghost'));
-  show('ask', el('h2', '', '앞자리가 다릅니다'), fromPhoto ? shot() : null, plate(text),
-    el('p', '', '뒤 4자리는 명단에 있지만 앞자리가 달라 등록으로 확정하지 않았습니다. 실제 번호판을 다시 봐 주세요.'),
-    got.odd ? el('p', '', '명단에 앞자리가 잘못 적혀 있을 수도 있습니다. 관리자에게 확인해 주세요.') : null,
-    btn('앞자리 다시 입력', () => { front.value = ''; front.focus(); }), btn('다음 차 확인', reset, 'ghost'));
+const showResult = (got, p, fromPhoto) => {
+  const next = btn('다음 차 확인', reset, 'ghost');
+  if (got.result === 'match') return show('yes', el('h2', '', '등록 차량입니다'),
+    ...got.cars.flatMap(c => [el('div', 'unit', c.unit + '호'), c.note && el('p', 'note', c.note)]), plate(plateText(p)), next);
+  if (got.result === 'region') return show('ask', el('h2', '', '번호 전체를 넣어 주세요'), plate(plateText(p)),
+    el('p', '', '번호판 앞에 서울, 경기 같은 지역 이름이 있으면 앞자리 칸에 함께 넣어 주세요. 예: 서울 12가'),
+    btn('지역 이름 넣기', () => { front.focus(); front.setSelectionRange(0, 0); }), next);
+  show('no', el('h2', '', '등록 명단에 없습니다'), fromPhoto ? shot() : null, plate(plateText(p)),
+    el('p', '', fromPhoto ? '사진에서 읽은 번호입니다. 실제 번호판과 같은지 한 번 봐 주세요.' : '넣은 번호가 실제 번호판과 같은지 한 번 봐 주세요.'),
+    fromPhoto ? btn('번호가 다르게 읽혔어요', () => toManual('사진과 비교해 위 칸에서 틀린 글자를 고쳐 주세요.', p)) : null, next);
 };
 
 const PROBLEMS = {
@@ -156,32 +123,31 @@ const showWaiting = () => show('ask', el('h2', '', '명단에서 찾는 중입�
 // ---- Manual lookup ----
 const lookup = async (fromPhoto = false) => {
   clearTimeout(timer);
-  // A full plate pasted into either box is split into the two boxes.
-  const whole = parsePlate(front.value);
-  if (whole) { front.value = frontText(whole); last4.value = whole.last4; }
-  const digits = last4.value, mine = ++turn;
-  if (digits.length !== 4) { out.replaceChildren(); return; }
-  const typed = squash(front.value);
-  if (found?.last4 !== digits || !found.cars && found.front !== typed) {
+  // A full plate pasted into the first box is split into the two boxes.
+  const pasted = parsePlate(front.value);
+  if (pasted) { front.value = plateText(pasted).slice(0, -5); last4.value = pasted.last4; }
+  const mine = ++turn;
+  if (last4.value.length !== 4) { out.replaceChildren(); return; }
+  const p = wholePlate(front.value, last4.value);
+  if (!p) return show('ask', el('h2', '', '번호 전체를 넣어 주세요'), fromPhoto ? shot() : null,
+    el('p', '', '뒤 4자리만으로는 확인하지 않습니다. 앞자리 숫자와 한글까지 넣어 주세요. 예: 123가'));
+  const key = plateText(p);
+  if (found?.key !== key) {
     showWaiting();
     try {
-      // An unreadable front part is sent as a mismatch, never dropped.
-      const got = await find(digits, typed ? parseFront(typed) || { region: '?', num: '', letter: '' } : null);
+      const got = await find(p);
       if (mine !== turn) return;
-      found = got.cars ? got : { ...got, front: typed };
+      found = { key, ...got };
     } catch (code) { if (mine === turn) showProblem(code, () => lookup(fromPhoto)); return; }
   }
-  if (found.result && found.result !== 'none') return showResult(found, fromPhoto);
-  if (!found.cars?.length) return showNone((typed ? typed + ' ' : '') + digits,
-    `뒤 4자리가 ${digits}인 등록 차량이 없습니다. 입력한 번호가 맞는지 한 번 더 봐 주세요.`, false);
-  showConfirm(found.cars, parseFront(typed), typed, fromPhoto);
+  showResult(found, p, fromPhoto);
 };
 const stopPhoto = () => { turn++; };
 last4.addEventListener('input', () => {
   stopPhoto();
   const v = last4.value.replace(/\D/g, '');
   if (v !== last4.value) last4.value = v;
-  if (v.length === 4 && document.activeElement === last4) last4.blur(); // closes the keyboard so the result is visible
+  if (v.length === 4 && document.activeElement === last4) wholePlate(front.value, v) ? last4.blur() : front.focus(); // blur closes the keyboard so the result is visible
   lookup();
 });
 front.addEventListener('input', () => {
@@ -206,16 +172,17 @@ function reset() {
 }
 
 // Photo could not be trusted: never says "not registered", hands over to typing.
-function toManual(message, guess = '') {
+function toManual(message, guess = {}) {
   clearTimeout(timer);
-  front.value = '';
-  last4.value = guess;
-  if (message) {
-    show('ask', el('h2', '', '번호를 직접 입력해 주세요'), el('p', '', message), shot(),
-      guess ? btn(`${guess} 맞아요, 이 번호로 찾기`, () => lookup(true)) : null);
-  } else out.replaceChildren();
+  turn++;
+  front.value = guess.num && guess.letter ? plateText({ ...guess, last4: '' }).trim() : '';
+  last4.value = /^\d{4}$/.test(guess.last4 || '') ? guess.last4 : '';
+  const p = wholePlate(front.value, last4.value);
+  show('ask', el('h2', '', '번호를 직접 입력해 주세요'), el('p', '', message), shot(),
+    p ? btn(`${plateText(p)} 맞아요, 이 번호로 찾기`, () => lookup(true)) : null);
   scrollTo({ top: 0 });
-  last4.focus({ preventScroll: true });
+  // With a full guess the keyboard stays closed, so the photo and the guess can be compared.
+  if (!p) (front.value ? last4 : front).focus({ preventScroll: true });
 }
 
 // ---- Recognition files: downloaded once, then kept on the phone ----
@@ -279,7 +246,7 @@ const getReader = () => reader ??= (async () => {
 })().catch(e => { reader = null; throw e; });
 
 // ---- Photo reading ----
-const BAD_PHOTO = '이 사진은 열 수 없습니다. 다시 찍거나 뒤 4자리를 입력해 주세요.';
+const BAD_PHOTO = '이 사진은 열 수 없습니다. 다시 찍거나 번호 전체를 입력해 주세요.';
 const toBitmap = async file => {
   const bmp = await createImageBitmap(file, { imageOrientation: 'from-image' });
   const k = 2000 / Math.max(bmp.width, bmp.height);
@@ -291,33 +258,15 @@ const toBitmap = async file => {
   bmp.close();
   return createImageBitmap(c);
 };
-const judge = async p => {
+const judge = p => {
   const read = { region: squash(p.region), num: squash(p.num), letter: squash(p.letter), last4: squash(p.last4) };
-  const digitsOk = p.last4Sure === true && /^\d{4}$/.test(read.last4);
-  const frontOk = p.frontSure === true && /^\d{2,3}$/.test(read.num) && /^[가-힣]$/.test(read.letter);
-  if (!digitsOk) return toManual('사진에서 번호를 확실하게 읽지 못했습니다. 사진을 보고 뒤 4자리를 입력해 주세요.');
-  const mine = ++turn;
-  front.value = frontOk ? frontText(read) : '';
-  last4.value = read.last4;
-  showWaiting();
-  let got;
-  try { got = await find(read.last4, frontOk ? read : null); }
-  catch (code) { if (mine === turn) showProblem(code, () => judge(p)); return; }
-  if (mine !== turn) return;
-  found = got.cars ? got : { ...got, front: squash(front.value) };
-  if (got.result) {
-    if (got.result !== 'none') return showResult(got, true);
-    got.cars = [];
-  }
-  const cands = got.cars;
-  if (!frontOk) return cands.length ? showConfirm(cands, null, '', true)
-    : toManual('사진에서 앞자리를 확실하게 읽지 못했습니다. 뒤 4자리가 맞는지 확인해 주세요.', read.last4);
-  const exact = cands.find(c => sameFront(c, read));
-  if (exact) return showRegistered(exact);
-  if (cands.length) return showConfirm(cands, read, frontText(read), true);
-  // One or two characters away from a registered plate: more likely a misread than a stranger.
-  if (got.near) return toManual('등록된 번호와 한두 글자만 달라 잘못 읽었을 수 있습니다. 사진과 비교해 뒤 4자리를 확인해 주세요.', read.last4);
-  showNone(frontText(read) + ' ' + read.last4, '사진에서 읽은 번호입니다. 실제 번호판과 같은지 한 번 봐 주세요.', true);
+  const whole = wholePlate(read.region + read.num + read.letter, read.last4);
+  if (!whole || p.last4Sure !== true || p.frontSure !== true)
+    return toManual(whole ? '사진에서 번호를 확실하게 읽지 못했습니다. 사진과 비교해 틀린 글자가 있으면 위 칸에서 고쳐 주세요.'
+      : '사진에서 번호를 확실하게 읽지 못했습니다. 사진을 보고 번호 전체를 입력해 주세요.', read);
+  front.value = plateText(whole).slice(0, -5);
+  last4.value = whole.last4;
+  return lookup(true);
 };
 const readPhoto = async file => {
   clearTimeout(timer);
@@ -327,26 +276,26 @@ const readPhoto = async file => {
   const mine = ++turn;
   photoUrl = URL.createObjectURL(file);
   show('ask', el('h2', '', '번호판을 읽는 중입니다'), shot(), el('p', '', '사진은 이 폰 안에서만 읽습니다. 앱을 켜고 처음 읽을 때는 조금 더 걸립니다.'),
-    btn('기다리지 않고 직접 입력', () => toManual('사진을 보고 뒤 4자리를 입력해 주세요.')));
+    btn('기다리지 않고 직접 입력', () => toManual('사진을 보고 번호 전체를 입력해 주세요.')));
   let bitmap;
   try { bitmap = await toBitmap(file); } catch { if (mine === turn) toManual(BAD_PHOTO); return; }
   try {
     const plates = await call(await getReader(), { type: 'read', bitmap }, [bitmap]);
     if (mine !== turn) return;
-    if (!plates.length) return toManual('사진에서 번호판을 찾지 못했습니다. 다시 찍거나 뒤 4자리를 입력해 주세요.');
+    if (!plates.length) return toManual('사진에서 번호판을 찾지 못했습니다. 다시 찍거나 번호 전체를 입력해 주세요.');
     if (plates.length === 1) return judge(plates[0]);
     show('ask', el('h2', '', '어느 차를 확인할까요?'), shot(),
       ...plates.map(p => btn(`${p.region} ${p.num}${p.letter} ${p.last4}`.trim(), () => judge(p))),
-      btn('직접 입력', () => toManual(''), 'ghost'));
+      btn('직접 입력', () => toManual('사진을 보고 번호 전체를 입력해 주세요.'), 'ghost'));
   } catch {
-    if (mine === turn) toManual('사진을 읽는 중 문제가 생겼습니다. 다시 찍거나 뒤 4자리를 입력해 주세요.');
+    if (mine === turn) toManual('사진을 읽는 중 문제가 생겼습니다. 다시 찍거나 번호 전체를 입력해 주세요.');
   }
 };
 // Both photo buttons need the recognition files first.
 const needFiles = () => {
   if (ocrSaved) return false;
   show('ask', el('h2', '', '인식 파일을 먼저 받아 주세요'),
-    el('p', '', `사진은 폰 안에서 읽기 때문에 처음 한 번 ${MB(OCR_TOTAL)}를 받아야 합니다. 그동안 뒤 4자리로는 바로 찾을 수 있습니다.`),
+    el('p', '', `사진은 폰 안에서 읽기 때문에 처음 한 번 ${MB(OCR_TOTAL)}를 받아야 합니다. 그동안 번호를 직접 넣어 찾을 수 있습니다.`),
     btn(downloading ? '받는 중입니다' : '지금 받기', startDownload));
   return true;
 };
@@ -371,9 +320,9 @@ const stopCamera = () => {
 const showNoCamera = name => {
   const missing = name === 'NotFoundError' || name === 'OverconstrainedError', busy = name === 'NotReadableError';
   show('ask', el('h2', '', '카메라를 열 수 없습니다'),
-    el('p', '', missing ? '이 기기에서 카메라를 찾지 못했습니다. 앨범에서 고르거나 뒤 4자리를 입력해 주세요.'
+    el('p', '', missing ? '이 기기에서 카메라를 찾지 못했습니다. 앨범에서 고르거나 번호를 직접 입력해 주세요.'
       : busy ? '다른 앱이 카메라를 쓰고 있을 수 있습니다. 그 앱을 닫고 다시 눌러 주세요.'
-      : '카메라 권한이 꺼져 있습니다. 앱 아이콘을 길게 눌러 앱 정보에서 카메라를 허용하거나, 브라우저 설정에서 이 주소의 카메라를 허용해 주세요. 그동안 앨범 사진이나 뒤 4자리로 찾을 수 있습니다.'));
+      : '카메라 권한이 꺼져 있습니다. 앱 아이콘을 길게 눌러 앱 정보에서 카메라를 허용하거나, 브라우저 설정에서 이 주소의 카메라를 허용해 주세요. 그동안 앨범 사진이나 번호 입력으로 찾을 수 있습니다.'));
 };
 const openCamera = async () => {
   if (needFiles()) return;
@@ -502,7 +451,7 @@ const filesCard = () => {
     bar.setAttribute('aria-label', '받은 양');
     const text = el('p', '', '받기 시작했습니다.');
     text.id = 'ocr-text';
-    return section('사진 인식 파일을 받는 중입니다', bar, text, el('p', '', '화면을 켜 둔 채 기다려 주세요. 뒤 4자리 찾기는 지금도 됩니다.'));
+    return section('사진 인식 파일을 받는 중입니다', bar, text, el('p', '', '화면을 켜 둔 채 기다려 주세요. 번호를 직접 넣어 찾는 것은 지금도 됩니다.'));
   }
   return section('사진 인식 준비', el('p', '', `번호판 사진을 폰 안에서 읽기 위해 처음 한 번 ${MB(OCR_TOTAL)}를 받습니다. 와이파이에서 받는 것을 권합니다.`),
     downloadFailed ? el('p', 'err', '끝까지 받지 못했습니다. 인터넷 연결과 저장 공간을 확인하고 다시 눌러 주세요.') : null, btn('인식 파일 받기', startDownload, 'main'));

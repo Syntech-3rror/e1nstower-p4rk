@@ -236,7 +236,7 @@ const readPlates = async bmp => {
     if (found.some(f => f.last4Sure)) break;
   }
   const seen = new Map();
-  for (const f of found.sort((a, b) => (b.last4Sure - a.last4Sure) || (b.area - a.area))) if (!seen.has(f.last4)) seen.set(f.last4, f);
+  for (const f of found.sort((a, b) => (b.last4Sure - a.last4Sure) || (b.frontSure - a.frontSure) || (b.area - a.area))) if (!seen.has(f.last4)) seen.set(f.last4, f);
   return [...seen.values()].slice(0, 4);
 };
 
