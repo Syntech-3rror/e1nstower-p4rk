@@ -1,0 +1,309 @@
+/**
+ * Lookup service for the private registered-car sheet.
+ *
+ * Bound to the sheet. Deploy as a web app: execute as "Me", access "Anyone".
+ * The sheet itself stays private. This script answers only with the cars whose
+ * last 4 digits match, and only to phones that were connected with the shared code.
+ * No plate, code or address is written in this file.
+ *
+ * @OnlyCurrentDoc
+ */
+
+var APP_URL = 'https://syntech-3rror.github.io/e1nstower-p4rk/';
+var TZ = 'Asia/Seoul';
+var LIST = '명단', PHONES = '연결된 폰', LOG = '사용 기록', ALERTS = '알림';
+var PHONE_HEAD = ['폰', '기기', '상태', '알림 받기', '연결한 때', '마지막 사용', '메모'];
+var LOG_HEAD = ['날짜', '폰', '조회', '명단에 없던 조회', '처음', '마지막'];
+var ALERT_HEAD = ['시각', '폰', '내용', '확인함'];
+var LIMIT = {
+  codeFails: 10,       // wrong codes in 10 minutes, all phones together
+  lockSeconds: 1800,
+  codeFailsDay: 20,    // wrong codes in a day, which stop new connections until midnight
+  phones: 100,         // connected phones
+  burst: 40,           // lookups in 10 minutes, per phone
+  day: 150,            // lookups in a day, per phone
+  allDay: 600,         // lookups in a day, all phones together
+  warnBurst: 15,       // lookups in 10 minutes that raise an alert
+  warnMisses: 10,      // unlisted lookups in a row that raise an alert
+  warnDay: 60,
+  keepDays: 90
+};
+
+// ---- Web app ----
+function doGet() {
+  return ContentService.createTextOutput('아인스타워 차량 확인 조회용 주소입니다. 앱의 연결 링크로 열어 주세요.');
+}
+
+function doPost(e) {
+  var out;
+  try {
+    var req = JSON.parse(e.postData.contents);
+    var lock = LockService.getScriptLock();
+    if (!lock.tryLock(15000)) out = { error: 'busy' };
+    else {
+      try {
+        out = req.action === 'login' ? login_(req) : req.action === 'find' ? find_(req) : { error: 'bad_request' };
+        SpreadsheetApp.flush();
+      } finally { lock.releaseLock(); }
+    }
+  } catch (err) {
+    console.error(err);
+    out = { error: 'server' };
+  }
+  return ContentService.createTextOutput(JSON.stringify(out)).setMimeType(ContentService.MimeType.JSON);
+}
+
+function login_(req) {
+  var cache = CacheService.getScriptCache(), p = props_();
+  var day = stamp_('yyyy-MM-dd'), wrong = (p.getProperty('wrong') || '').split(' ');
+  var wrongToday = wrong[0] === day ? Number(wrong[1]) : 0;
+  if (cache.get('locked') || wrongToday >= LIMIT.codeFailsDay) return { error: 'locked' };
+  var code = p.getProperty('code');
+  if (!code) return { error: 'no_code' };
+  if (hash_(cleanCode_(req.code)) !== code) {
+    var fails = Number(cache.get('fails') || 0) + 1;
+    cache.put('fails', String(fails), 600);
+    p.setProperty('wrong', day + ' ' + (wrongToday + 1));
+    if (wrongToday + 1 >= LIMIT.codeFailsDay) {
+      alert_('', '틀린 확인 코드가 오늘 ' + LIMIT.codeFailsDay + '번 들어와 새 연결을 내일까지 막았습니다.');
+      return { error: 'locked' };
+    }
+    if (fails < LIMIT.codeFails) return { error: 'bad_code' };
+    cache.put('locked', '1', LIMIT.lockSeconds);
+    cache.remove('fails');
+    alert_('', '틀린 확인 코드가 ' + LIMIT.codeFails + '번 들어와 새 연결을 30분 동안 막았습니다.');
+    return { error: 'locked' };
+  }
+  var connected = Object.keys(tokens_()).length;
+  if (connected >= LIMIT.phones) {
+    alertOnce_('', 'phones', '연결된 폰이 ' + LIMIT.phones + '대를 넘어 새 연결을 막았습니다.');
+    return { error: 'too_many_phones' };
+  }
+  var n = Number(p.getProperty('lastPhone') || 0) + 1, id = '폰 ' + n, token = random_(40);
+  p.setProperty('lastPhone', String(n));
+  p.setProperty('p_' + id, hash_(token));
+  // The first phone after a code is set belongs to the owner and receives the alerts.
+  var sheet = phonesSheet_();
+  add_(sheet, [id, kind_(req.device), '사용', !connected ? '받음' : '', stamp_('yyyy-MM-dd HH:mm'), '', '']);
+  var pick = function (a) { return SpreadsheetApp.newDataValidation().requireValueInList(a, true).build(); };
+  sheet.getRange(sheet.getLastRow(), 3).setDataValidation(pick(['사용', '차단']));
+  sheet.getRange(sheet.getLastRow(), 4).setDataValidation(pick(['받음']));
+  if (connected) alert_(id, '새 폰이 연결됐습니다. 아는 입주민의 폰인지 확인해 주세요.');
+  return { token: token, name: id, alerts: pending_(phone_(id)) };
+}
+
+function find_(req) {
+  var last4 = String(req.last4 || '');
+  if (!/^\d{4}$/.test(last4)) return { error: 'bad_request' };
+  var hash = hash_(String(req.token || '')), all = tokens_(), id = '';
+  for (var k in all) if (all[k] === hash) id = k;
+  if (!id) return { error: 'auth' };
+  var phone = phone_(id);
+  if (!phone || phone.state !== '사용') return { error: 'blocked' };
+
+  var cache = CacheService.getScriptCache(), now = Date.now();
+  var recent = JSON.parse(cache.get('r_' + id) || '[]').filter(function (t) { return now - t < 600000; });
+  var rows = todayRows_(), mine = rows.filter(function (r) { return r.id === id; })[0], today = mine ? mine.count : 0;
+  if (recent.length >= LIMIT.burst || today >= LIMIT.day) {
+    alertOnce_(id, 'limit', '조회 한도(10분 ' + LIMIT.burst + '번, 하루 ' + LIMIT.day + '번)를 넘어 조회를 막았습니다.');
+    return { error: 'limit' };
+  }
+  if (rows.reduce(function (n, r) { return n + r.count; }, 0) >= LIMIT.allDay) {
+    alertOnce_('', 'all', '모든 폰의 하루 조회가 ' + LIMIT.allDay + '번을 넘어 오늘 조회를 막았습니다.');
+    return { error: 'limit' };
+  }
+  recent.push(now);
+  cache.put('r_' + id, JSON.stringify(recent), 600);
+
+  var list = cars_();
+  var cands = list.cars.filter(function (c) { return c.last4 === last4; });
+  // A list that cannot be read in full must not be used to call a car unregistered.
+  if (!list.cars.length || (!cands.length && list.broken)) return { error: 'list_error' };
+
+  log_(phone, mine, !cands.length);
+  var misses = cands.length ? 0 : Number(cache.get('m_' + id) || 0) + 1;
+  cache.put('m_' + id, String(misses), 3600);
+  if (recent.length >= LIMIT.warnBurst) alertOnce_(id, 'burst', '10분 안에 ' + LIMIT.warnBurst + '번 이상 조회했습니다.');
+  if (misses >= LIMIT.warnMisses) alertOnce_(id, 'misses', '명단에 없는 번호를 ' + LIMIT.warnMisses + '번 잇달아 조회했습니다.');
+  if (today + 1 >= LIMIT.warnDay) alertOnce_(id, 'day', '하루에 ' + LIMIT.warnDay + '번 이상 조회했습니다.');
+
+  // "near" only says that some registered plate is 1 or 2 characters away. It never says which.
+  var front = req.front || {}, read = String(front.num || '') + String(front.letter || '') + last4;
+  var near = /^\d{2,3}[가-힣]\d{4}$/.test(read) && list.cars.some(function (c) { return distance_(c.num + c.letter + c.last4, read) <= 2; });
+  return {
+    cars: cands.map(function (c) { return { unit: c.unit, plate: c.plate }; }),
+    near: near, alerts: pending_(phone)
+  };
+}
+
+// ---- Registered cars ----
+function cars_() {
+  var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(LIST), cars = [], broken = 0;
+  if (!sheet) return { cars: cars, broken: 1 };
+  sheet.getDataRange().getDisplayValues().slice(1).forEach(function (r) {
+    var raw = String(r[1] || '').trim();
+    if (!raw) return; // a unit without a car
+    var m = raw.normalize('NFC').replace(/[\s·.\-]/g, '').match(/^([가-힣]{2,})?(\d+)([가-힣])(\d{4})$/);
+    if (m && String(r[0]).trim()) cars.push({ unit: String(r[0]).trim().replace(/호$/, ''), plate: raw, num: m[2], letter: m[3], last4: m[4] });
+    else broken++;
+  });
+  return { cars: cars, broken: broken };
+}
+function distance_(a, b) {
+  if (a.length !== b.length) return 99;
+  var n = 0;
+  for (var i = 0; i < a.length; i++) if (a[i] !== b[i]) n++;
+  return n;
+}
+
+// ---- Phones: state in the sheet, token hashes in the script properties ----
+function props_() { return PropertiesService.getScriptProperties(); }
+function tokens_() {
+  var all = props_().getProperties(), out = {};
+  for (var k in all) if (k.indexOf('p_') === 0) out[k.slice(2)] = all[k];
+  return out;
+}
+function phone_(id) {
+  var rows = phonesSheet_().getDataRange().getDisplayValues();
+  for (var i = 1; i < rows.length; i++) if (rows[i][0] === id)
+    return { id: id, row: i + 1, state: rows[i][2].trim(), alerts: rows[i][3].trim() === '받음' };
+  return null; // a deleted row blocks the phone
+}
+function tab_(name, head) {
+  var ss = SpreadsheetApp.getActiveSpreadsheet(), sheet = ss.getSheetByName(name);
+  if (sheet) return sheet;
+  sheet = ss.insertSheet(name, ss.getNumSheets());
+  sheet.getRange(1, 1, sheet.getMaxRows(), head.length).setNumberFormat('@');
+  sheet.getRange(1, 1, 1, head.length).setValues([head]).setFontWeight('bold').setBackground('#0a4da3').setFontColor('#ffffff');
+  sheet.setFrozenRows(1);
+  return sheet;
+}
+function phonesSheet_() { return tab_(PHONES, PHONE_HEAD); }
+
+function cleanCode_(s) { return String(s || '').normalize('NFC').replace(/[\s\-]/g, '').toUpperCase(); }
+function hash_(s) {
+  var p = props_(), salt = p.getProperty('salt');
+  if (!salt) { salt = Utilities.getUuid() + Utilities.getUuid(); p.setProperty('salt', salt); }
+  return Utilities.base64Encode(Utilities.computeHmacSha256Signature(s, salt, Utilities.Charset.UTF_8));
+}
+// Letters and digits that are not mistaken for each other.
+function random_(n) {
+  var set = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789', out = '';
+  while (out.length < n) {
+    Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, Utilities.getUuid() + Utilities.getUuid())
+      .forEach(function (b) { if (out.length < n) out += set[b & 31]; });
+  }
+  return out;
+}
+function kind_(s) { return s === 'Android' ? '안드로이드' : s === 'iPhone' ? '아이폰' : '기타 기기'; }
+
+// ---- Usage log: counts only. Looked-up plates are never written. ----
+function stamp_(f) { return Utilities.formatDate(new Date(), TZ, f); }
+function todayRows_() {
+  var day = stamp_('yyyy-MM-dd');
+  return tab_(LOG, LOG_HEAD).getDataRange().getDisplayValues().map(function (r, i) {
+    return { row: i + 1, day: r[0], id: r[1], count: Number(r[2]), misses: Number(r[3]) };
+  }).filter(function (r) { return r.day === day; });
+}
+function log_(phone, mine, miss) {
+  var sheet = tab_(LOG, LOG_HEAD), time = stamp_('HH:mm');
+  if (mine) {
+    sheet.getRange(mine.row, 3, 1, 2).setValues([[mine.count + 1, mine.misses + (miss ? 1 : 0)]]);
+    sheet.getRange(mine.row, 6).setValue(time);
+  } else {
+    add_(sheet, [stamp_('yyyy-MM-dd'), phone.id, 1, miss ? 1 : 0, time, time]);
+    prune_(sheet);
+    prune_(tab_(ALERTS, ALERT_HEAD));
+  }
+  phonesSheet_().getRange(phone.row, 6).setValue(stamp_('yyyy-MM-dd HH:mm'));
+}
+function add_(sheet, row) {
+  var at = sheet.getLastRow() + 1;
+  if (at > sheet.getMaxRows()) sheet.insertRowsAfter(sheet.getMaxRows(), 100);
+  sheet.getRange(at, 1, 1, row.length).setNumberFormat('@').setValues([row]);
+}
+function prune_(sheet) {
+  var limit = Utilities.formatDate(new Date(Date.now() - LIMIT.keepDays * 864e5), TZ, 'yyyy-MM-dd');
+  var rows = sheet.getDataRange().getDisplayValues(), n = 0;
+  while (n + 1 < rows.length && rows[n + 1][0].slice(0, 10) < limit) n++;
+  if (n) sheet.deleteRows(2, n);
+}
+function alert_(id, text) { add_(tab_(ALERTS, ALERT_HEAD), [stamp_('yyyy-MM-dd HH:mm'), id, text, '']); }
+function alertOnce_(id, kind, text) {
+  var key = 'a_' + kind + '_' + id, day = stamp_('yyyy-MM-dd'), p = props_();
+  if (p.getProperty(key) === day) return;
+  p.setProperty(key, day);
+  alert_(id, text);
+}
+// Number of alerts not checked yet. Only phones that receive alerts get it.
+function pending_(phone) {
+  if (!phone.alerts) return 0;
+  return tab_(ALERTS, ALERT_HEAD).getDataRange().getDisplayValues().slice(1)
+    .filter(function (r) { return r[0] && !r[3].trim(); }).length;
+}
+
+// ---- Sheet menu ----
+function onOpen() {
+  SpreadsheetApp.getUi().createMenu('차량 확인 앱')
+    .addItem('① 웹 앱 주소 넣기', 'menuUrl')
+    .addItem('② 공용 코드 정하기 (바꾸기)', 'menuCode')
+    .addSeparator()
+    .addItem('연결 링크 보기', 'menuLink')
+    .addItem('알림 모두 확인함으로 표시', 'menuSeen')
+    .addToUi();
+}
+function ask_(title, text) {
+  var ui = SpreadsheetApp.getUi(), r = ui.prompt(title, text, ui.ButtonSet.OK_CANCEL);
+  return r.getSelectedButton() === ui.Button.OK ? r.getResponseText().trim() : null;
+}
+function say_(text) { SpreadsheetApp.getUi().alert(text); }
+function link_() {
+  var id = props_().getProperty('deployment');
+  return id ? APP_URL + '#' + id : '';
+}
+function menuUrl() {
+  var v = ask_('웹 앱 주소 넣기', '배포가 끝난 창의 "웹 앱" URL을 붙여 넣어 주세요. /exec 로 끝나는 주소입니다.');
+  if (v === null) return;
+  var m = v.match(/\/s\/(AKfy[\w-]+)\/exec/);
+  if (!m) return say_('주소가 맞지 않습니다. https://script.google.com/ 으로 시작하고 /exec 로 끝나는 주소를 넣어 주세요.');
+  props_().setProperty('deployment', m[1]);
+  say_('저장했습니다. 이제 "② 공용 코드 정하기 (바꾸기)"를 눌러 주세요.');
+}
+function menuCode() {
+  if (!link_()) return say_('먼저 "① 웹 앱 주소 넣기"를 해 주세요.');
+  var p = props_(), old = p.getProperty('code'), code;
+  for (;;) {
+    code = ask_(old ? '공용 코드 바꾸기' : '공용 코드 정하기', (old ? '바꾸면 지금 연결된 폰이 모두 끊기고, 새 코드를 넣어야 다시 쓸 수 있습니다.\n' : '') +
+      '쓰고 싶은 코드를 4자 이상으로 넣어 주세요. 길고 글자가 섞일수록 안전합니다. 비워 두면 추측하기 어려운 코드를 자동으로 만듭니다.');
+    if (code === null) return;
+    if (!code) { var r = random_(10); code = r.slice(0, 5) + '-' + r.slice(5); }
+    var c = cleanCode_(code);
+    if (c.length < 4 || /^(.)\1+$/.test(c)) say_('너무 짧거나 쉬운 코드입니다. 같은 글자만 반복하지 말고 4자 이상으로 넣어 주세요.');
+    else if (hash_(c) === old) say_('지금 쓰는 코드와 같습니다. 다른 코드를 넣어 주세요.');
+    else break;
+  }
+  // Every phone connected with the old code stops working at once.
+  for (var id in tokens_()) p.deleteProperty('p_' + id);
+  p.setProperty('code', hash_(cleanCode_(code)));
+  var sheet = phonesSheet_();
+  if (sheet.getLastRow() > 1) sheet.getRange(2, 1, sheet.getLastRow() - 1, PHONE_HEAD.length).clearContent();
+  box_('연결 정보', '<p>이 창을 닫으면 코드는 다시 볼 수 없습니다. 먼저 내 폰을 연결한 뒤, 입주민에게 링크와 코드를 따로 보내 주세요.</p>' + field_('연결 링크', link_()) + field_('공용 확인 코드', code));
+}
+function menuLink() {
+  if (!link_()) return say_('먼저 "① 웹 앱 주소 넣기"를 해 주세요.');
+  box_('연결 링크', '<p>입주민에게만 보내 주세요. 확인 코드가 있어야 열립니다.</p>' + field_('연결 링크', link_()));
+}
+function menuSeen() {
+  var sheet = tab_(ALERTS, ALERT_HEAD), n = sheet.getLastRow() - 1;
+  if (n > 0) sheet.getRange(2, 4, n, 1).setValue('확인');
+  say_('알림을 모두 확인함으로 표시했습니다.');
+}
+function esc_(s) { return String(s).replace(/[&<>"]/g, function (c) { return '&#' + c.charCodeAt(0) + ';'; }); }
+function field_(label, value) {
+  return '<label>' + label + '<textarea readonly rows="3" onclick="this.select()">' + esc_(value) + '</textarea></label>';
+}
+function box_(title, html) {
+  SpreadsheetApp.getUi().showModalDialog(HtmlService.createHtmlOutput(
+    '<style>body{font:15px sans-serif}textarea{display:block;width:100%;box-sizing:border-box;margin:4px 0 14px;font:15px monospace}</style>' + html
+  ).setWidth(420).setHeight(330), title);
+}

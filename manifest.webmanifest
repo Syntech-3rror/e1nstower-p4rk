@@ -1,0 +1,18 @@
+{
+  "id": "./",
+  "name": "아인스타워 차량 확인",
+  "short_name": "차량 확인",
+  "description": "아인스타워 주차장에 세워진 차가 등록 차량인지 확인합니다.",
+  "lang": "ko",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0a4da3",
+  "theme_color": "#0a4da3",
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icons/maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
