@@ -37,6 +37,7 @@ h2{font-size:32px}
 .unit{font-size:88px;line-height:.95}
 .plate{display:flex;justify-self:start;background:#fff;color:#101820;border:3px solid #101820;border-radius:9px;overflow:hidden;white-space:nowrap}
 .plate b{font:600 32px/1.2 var(--sans);padding:7px 12px}
+.note{font-size:19px;font-weight:600}
 .cand{display:grid;gap:10px;padding:14px;background:#fff;color:#101820;border-radius:12px}
 .cand .row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 12px}
 .cand strong{font-size:20px}

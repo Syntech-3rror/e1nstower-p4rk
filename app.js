@@ -70,11 +70,18 @@ const askSheet = async body => {
   finally { clearTimeout(wait); }
 };
 const find = async (digits, read) => {
-  const d = await askSheet({ action: 'find', token: store.get('token'), last4: digits, front: read && { region: read.region, num: read.num, letter: read.letter } });
+  const ask = () => askSheet({ action: 'find', token: store.get('token'), last4: digits, front: read && { region: read.region, num: read.num, letter: read.letter } });
+  const began = Date.now();
+  let d = await ask();
+  // Google sometimes answers with an error page once: ask again, unless it was a timeout.
+  if (d.error === 'network' && Date.now() - began < 10000) {
+    await new Promise(ok => setTimeout(ok, 1500));
+    d = await ask();
+  }
   if (d.error) throw d.error;
   if (['match', 'last4', 'differs', 'none'].includes(d.result))
     return { last4: digits, front: read ? frontText(read) : '', result: d.result, near: !!d.near, odd: !!d.odd };
-  const cars = (Array.isArray(d.cars) ? d.cars : []).map(c => ({ unit: String(c.unit), plate: String(c.plate), ...parsePlate(c.plate) }));
+  const cars = (Array.isArray(d.cars) ? d.cars : []).map(c => ({ unit: String(c.unit), plate: String(c.plate), note: String(c.note || ''), ...parsePlate(c.plate) }));
   if (!Array.isArray(d.cars) || cars.some(c => c.last4 !== digits)) throw 'server';
   showAlerts(d.alerts);
   return { last4: digits, cars, near: !!d.near };
@@ -82,7 +89,7 @@ const find = async (digits, read) => {
 
 // ---- Result screens ----
 const showRegistered = car => show('yes',
-  el('h2', '', '등록 차량입니다'), el('div', 'unit', car.unit + '호'), plate(car.plate),
+  el('h2', '', '등록 차량입니다'), el('div', 'unit', car.unit + '호'), car.note && el('p', 'note', car.note), plate(car.plate),
   oddNote(car) && el('p', '', oddNote(car)), btn('다음 차 확인', reset, 'ghost'));
 
 const showNone = (text, why, fromPhoto) => show('no',
@@ -105,6 +112,7 @@ const showConfirm = (cands, given, typed, fromPhoto) => {
       const differs = !match.includes(c);
       return el('div', 'cand',
         el('div', 'row', plate(c.plate), el('strong', '', c.unit + '호')),
+        c.note && el('p', 'note', c.note),
         differs ? el('p', '', `${fromPhoto ? '사진' : '입력'}: ${squash(typed)} / 명단: ${frontText(c)}`) : null,
         oddNote(c) && el('p', '', oddNote(c)),
         btn(differs ? '실제 번호판은 이 번호예요' : '맞아요', () => showRegistered(c), differs ? 'ghost' : ''));
@@ -126,7 +134,7 @@ const showResult = (got, fromPhoto) => {
 
 const PROBLEMS = {
   offline: '인터넷에 연결되어 있지 않습니다. 연결을 확인하고 다시 시도해 주세요.',
-  network: '명단에 연결하지 못했습니다. 인터넷 연결을 확인하고 다시 시도해 주세요.',
+  network: '명단에서 답을 받지 못했습니다. 인터넷 연결을 확인하고 다시 시도해 주세요. 계속되면 관리자에게 알려 주세요.',
   busy: '지금 조회가 몰려 있습니다. 잠시 뒤 다시 시도해 주세요.',
   limit: '조회를 너무 많이 해서 잠시 막혔습니다. 10분 뒤에 다시 시도해 주세요. 그래도 안 되면 내일 다시 할 수 있습니다.',
   list_error: '명단에 읽을 수 없는 줄이 있어 미등록으로 단정할 수 없습니다. 관리자에게 알려 주세요.',

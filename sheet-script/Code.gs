@@ -3,14 +3,15 @@
  *
  * Bound to the sheet. Deploy as a web app: execute as "Me", access "Anyone".
  * The sheet itself stays private. This script answers only phones that were
- * connected with the shared code. The owner's phone gets the matching cars with their units.
- * Every other phone only learns whether a plate is registered: no unit and no plate is sent to it.
+ * connected with the shared code. The owner's phone gets the matching cars with units and notes.
+ * Every other phone only learns whether a plate is registered: no unit, plate or note is sent to it.
  * No plate, code or address is written in this file.
  *
  * A web app has no "active" spreadsheet, so the sheet is opened by its ID. That needs
  * the permission for spreadsheets in general, but only the one saved by setup() is opened.
  */
 
+var VERSION = '5';
 var APP_URL = 'https://syntech-3rror.github.io/e1nstower-p4rk/';
 var TZ = 'Asia/Seoul';
 var LIST = '명단', PHONES = '연결된 폰', LOG = '사용 기록', ALERTS = '알림';
@@ -31,6 +32,14 @@ var LIMIT = {
   keepDays: 90
 };
 
+var FUNCTIONS = [
+  'book_', 'setup', 'fingerprint_', 'checkApp', 'doGet', 'doPost', 'json_', 'login_', 'find_', 'cars_', 'distance_',
+  'props_', 'tokens_', 'isOwner_', 'phone_', 'tab_', 'pick_', 'yes_', 'phonesSheet_', 'cleanCode_', 'hash_',
+  'random_', 'kind_', 'stamp_', 'todayRows_', 'log_', 'add_', 'prune_', 'alert_', 'alertOnce_', 'pending_', 'onOpen',
+  'ask_', 'say_', 'link_', 'menuUrl', 'menuCode', 'changeCode', 'codeProblem_', 'saveCode_', 'menuLink', 'menuSeen',
+  'esc_', 'field_', 'box_'
+];
+
 // ---- The one sheet this script works with ----
 var book = null;
 function book_() {
@@ -40,31 +49,53 @@ function book_() {
   book = SpreadsheetApp.openById(id);
   return book;
 }
-/** Run once from the script editor, with the sheet's own script project open. */
+/**
+ * Run from the script editor after every change of this file.
+ * A script project made inside the sheet finds the sheet by itself. A separate project
+ * needs the sheet's ID in the script property "sheet".
+ */
 function setup() {
-  var p = props_();
-  p.setProperty('sheet', SpreadsheetApp.getActiveSpreadsheet().getId());
+  var p = props_(), active = SpreadsheetApp.getActiveSpreadsheet();
+  if (active) p.setProperty('sheet', active.getId());
+  if (!p.getProperty('sheet')) throw new Error('스크립트 속성 sheet에 명단 시트의 ID를 먼저 넣어 주세요.');
+  book = null;
   tab_(LOG, LOG_HEAD);
   tab_(ALERTS, ALERT_HEAD);
   var sheet = phonesSheet_();
-  // Sheets made before the owner's phone had its own column name.
-  if (sheet.getRange(1, 4).getDisplayValue() === '알림 받기') {
-    sheet.getRange(1, 4).setValue('관리자');
-    for (var row = 2; row <= sheet.getLastRow(); row++) {
-      var was = sheet.getRange(row, 4).getDisplayValue().trim();
-      sheet.getRange(row, 4).setDataValidation(yes_()).setValue(was === '받음' ? '예' : '');
-    }
-  }
   // Connections that were interrupted before the phone was written to the sheet.
   for (var id in tokens_()) if (!phone_(id)) p.deleteProperty('p_' + id);
   var list = cars_();
-  var owners = sheet.getDataRange().getDisplayValues().slice(1).filter(function (r) { return r[3].trim() === '예'; }).map(function (r) { return r[0]; });
-  console.log('준비 완료. 호수가 보이는 폰: ' + (owners.join(', ') || '없음') + '. 명단 ' + list.cars.length + '대, 읽지 못한 줄 ' + list.broken + '개, 공용 코드 ' + (p.getProperty('code') ? '있음' : '없음'));
+  var owners = sheet.getDataRange().getDisplayValues().slice(1).filter(function (r) { return isOwner_(r); }).map(function (r) { return r[0]; });
+  console.log(VERSION + '판 준비 완료. 호수가 보이는 폰: ' + (owners.join(', ') || '없음') + '. 명단 ' + list.cars.length + '대, 읽지 못한 줄 ' + list.broken + '개, 공용 코드 ' + (p.getProperty('code') ? '있음' : '없음') + ', 코드 지문 ' + fingerprint_());
+}
+
+// A short mark of the pasted code: a missing or changed function gives a different one.
+function fingerprint_() {
+  var text = FUNCTIONS.map(function (name) {
+    var fn = globalThis[name];
+    if (typeof fn !== 'function') throw new Error('Code.gs에 ' + name + ' 함수가 없습니다. 파일 전체를 다시 붙여 넣어 주세요.');
+    return String(fn);
+  }).join('') + JSON.stringify([VERSION, LIMIT, PHONE_HEAD, LOG_HEAD, ALERT_HEAD]);
+  return Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, text.replace(/\s/g, ''), Utilities.Charset.UTF_8)
+    .slice(0, 4).map(function (b) { return ('0' + (b & 255).toString(16)).slice(-2); }).join('');
+}
+/** One lookup of 0000 as the owner's phone, through the same path as the app. Run before deploying. */
+function checkApp() {
+  var row = phonesSheet_().getDataRange().getDisplayValues().slice(1).filter(isOwner_)[0], real = tokens_;
+  if (!row) throw new Error('호수가 보이는 폰이 없습니다.');
+  tokens_ = function () { var o = {}; o[row[0]] = hash_('check'); return o; }; // only for this run
+  try {
+    console.log('점검 결과: ' + doPost({ postData: { contents: JSON.stringify({ action: 'find', token: 'check', last4: '0000' }) } }).getContent());
+  } finally { tokens_ = real; }
 }
 
 // ---- Web app ----
+// Opening the address in a browser shows which version is live and whether it reaches the sheet.
 function doGet() {
-  return ContentService.createTextOutput('아인스타워 차량 확인 조회용 주소입니다. 앱의 연결 링크로 열어 주세요.');
+  var state;
+  try { state = book_().getSheetByName(LIST) ? '정상' : '명단 탭 없음'; }
+  catch (err) { console.error(err); state = '열지 못함'; }
+  return ContentService.createTextOutput('아인스타워 차량 확인 조회용 주소입니다. 앱의 연결 링크로 열어 주세요. (조회 프로그램 ' + VERSION + '판, 명단 시트 ' + state + ')');
 }
 
 function doPost(e) {
@@ -168,7 +199,7 @@ function find_(req) {
   var front = req.front || {}, read = String(front.num || '') + String(front.letter || '') + last4;
   var near = /^\d{2,3}[가-힣]\d{4}$/.test(read) && list.cars.some(function (c) { return distance_(c.num + c.letter + c.last4, read) <= 2; });
   if (phone.owner) return {
-    cars: cands.map(function (c) { return { unit: c.unit, plate: c.plate }; }),
+    cars: cands.map(function (c) { return { unit: c.unit, plate: c.plate, note: c.note }; }),
     near: near, alerts: pending_(phone)
   };
   // Residents: one word. "last4" means that no front part was given to compare.
@@ -190,7 +221,7 @@ function cars_() {
     var raw = String(r[1] || '').trim();
     if (!raw) return; // a unit without a car
     var m = raw.normalize('NFC').replace(/[\s·.\-]/g, '').match(/^([가-힣]{2,})?(\d+)([가-힣])(\d{4})$/);
-    if (m && String(r[0]).trim()) cars.push({ unit: String(r[0]).trim().replace(/호$/, ''), plate: raw, region: m[1] || '', num: m[2], letter: m[3], last4: m[4] });
+    if (m && String(r[0]).trim()) cars.push({ unit: String(r[0]).trim().replace(/호$/, ''), plate: raw, region: m[1] || '', num: m[2], letter: m[3], last4: m[4], note: String(r[2] || '').trim() });
     else broken++;
   });
   return { cars: cars, broken: broken };
@@ -209,10 +240,12 @@ function tokens_() {
   for (var k in all) if (k.indexOf('p_') === 0) out[k.slice(2)] = all[k];
   return out;
 }
+// "받음" is what older sheets hold in this column.
+function isOwner_(row) { return /^(예|받음)$/.test(String(row[3] || '').trim()); }
 function phone_(id) {
   var rows = phonesSheet_().getDataRange().getDisplayValues();
   for (var i = 1; i < rows.length; i++) if (rows[i][0] === id)
-    return { id: id, row: i + 1, state: rows[i][2].trim(), owner: rows[i][3].trim() === '예' };
+    return { id: id, row: i + 1, state: rows[i][2].trim(), owner: isOwner_(rows[i]) };
   return null; // a deleted row blocks the phone
 }
 function tab_(name, head) {
