@@ -86,12 +86,12 @@ const find = async p => {
   const same = d.cars.map(c => ({ unit: String(c.unit || ''), note: String(c.note || ''), ...parsePlate(c.plate) })).filter(c => c.last4 === p.last4);
   if (!p.num) {
     showAlerts(d.alerts);
-    return { result: same.length ? 'pick' : 'none', cars: same, owner: 'alerts' in d };
+    return { result: same.length ? 'pick' : 'none', cars: same };
   }
   const near = same.filter(c => c.num === p.num && c.letter === p.letter);
   const cars = near.filter(c => c.region === p.region);
   showAlerts(d.alerts);
-  return { result: cars.length ? 'match' : near.length && !p.region ? 'region' : 'none', cars, owner: 'alerts' in d, memos: Array.isArray(d.memos) ? d.memos : null };
+  return { result: cars.length ? 'match' : near.length && !p.region ? 'region' : 'none', cars, memos: Array.isArray(d.memos) ? d.memos : null };
 };
 
 // ---- Result screens ----
@@ -110,7 +110,7 @@ const showPick = (got, p, fromPhoto) => {
         found = { key: plateText(c), result: 'match', cars: [c] };
         showResult(found, c, fromPhoto);
       }))),
-    btn(many ? '모두 아니에요' : '아니에요, 다른 차예요', () => showResult({ result: 'none', cars: [], other: true, owner: got.owner }, p, fromPhoto), 'ghost'));
+    btn(many ? '모두 아니에요' : '아니에요, 다른 차예요', () => showResult({ result: 'none', cars: [], other: true }, p, fromPhoto), 'ghost'));
 };
 const showResult = (got, p, fromPhoto) => {
   if (got.result === 'full') return showFull(fromPhoto);
@@ -125,10 +125,10 @@ const showResult = (got, p, fromPhoto) => {
   show('no', el('h2', '', '등록 명단에 없습니다'), fromPhoto ? shot() : null, plate(p.num ? plateText(p) : '···· ' + p.last4),
     el('p', '', got.other ? '뒤 4자리가 같은 등록 차량은 있지만 번호 전체가 다릅니다.' : fromPhoto ? '사진에서 읽은 번호입니다. 실제 번호판과 같은지 한 번 봐 주세요.' : '넣은 번호가 실제 번호판과 같은지 한 번 봐 주세요.'),
     fromPhoto ? btn('번호가 다르게 읽혔어요', () => toManual('사진과 비교해 위 칸에서 틀린 글자를 고쳐 주세요.', p)) : null,
-    photo && got.owner ? keepBox(photo) : null,
+    photo ? keepBox(photo) : null,
     got.memos && p.num ? memoBox(got, p) : null, next);
 };
-// Owner's phone only: the photo of an unregistered car goes to the phone's camera folder.
+// The photo of an unregistered car goes to the phone's camera folder.
 // A web app may write there only after the user has chosen the folder once. The choice is kept in IndexedDB.
 const folderStore = async (mode, run) => {
   const db = await new Promise((ok, no) => {
