@@ -6,19 +6,21 @@
  * connected with the shared code. The last 4 digits alone get the plates that have them,
  * a whole plate only gets whether it is registered. Units and notes go to the owner's phone alone.
  * No unit or note is ever sent to another phone.
+ * Any connected phone can register a visiting car, which is valid for a day.
  * No plate, code or address is written in this file.
  *
  * A web app has no "active" spreadsheet, so the sheet is opened by its ID. That needs
  * the permission for spreadsheets in general, but only the one saved by setup() is opened.
  */
 
-var VERSION = '9';
+var VERSION = '10';
 var APP_URL = 'https://syntech-3rror.github.io/e1nstower-p4rk/';
 var TZ = 'Asia/Seoul';
-var LIST = '명단', PHONES = '연결된 폰', LOG = '사용 기록', ALERTS = '알림', VISITORS = '미확인 차량';
+var LIST = '명단', PHONES = '연결된 폰', LOG = '사용 기록', ALERTS = '알림', VISITORS = '미확인 차량', VISITS = '방문차량';
 var PHONE_HEAD = ['폰', '기기', '상태', '관리자', '연결한 때', '마지막 사용', '메모'];
 var LOG_HEAD = ['날짜', '폰', '조회', '명단에 없던 조회', '처음', '마지막'];
 var VISITOR_HEAD = ['날짜', '차량번호', '상태', '내용'];
+var VISIT_HEAD = ['등록한 때', '차량번호', '호수', '등록한 곳', '만료'];
 var ALERT_HEAD = ['시각', '폰', '내용', '확인함'];
 var LIMIT = {
   codeFails: 10,       // wrong codes in 10 minutes, all phones together
@@ -31,11 +33,13 @@ var LIMIT = {
   warnBurst: 15,       // lookups in 10 minutes that raise an alert
   warnMisses: 10,      // unlisted lookups in a row that raise an alert
   warnDay: 60,
+  visitHours: 24,      // how long a visiting car stays valid
+  visits: 10,          // visiting cars registered in a day, per phone
   keepDays: 90
 };
 
 var FUNCTIONS = [
-  'book_', 'setup', 'fingerprint_', 'checkApp', 'doGet', 'doPost', 'json_', 'login_', 'who_', 'find_', 'memo_', 'memos_', 'cars_',
+  'book_', 'setup', 'fingerprint_', 'checkApp', 'doGet', 'doPost', 'json_', 'login_', 'who_', 'find_', 'memo_', 'memos_', 'key_', 'visit_', 'visits_', 'visitors_', 'cars_',
   'props_', 'tokens_', 'isOwner_', 'phone_', 'tab_', 'pick_', 'yes_', 'phonesSheet_', 'cleanCode_', 'hash_',
   'random_', 'kind_', 'stamp_', 'todayRows_', 'log_', 'add_', 'prune_', 'alert_', 'alertOnce_', 'pending_', 'onOpen',
   'ask_', 'say_', 'link_', 'menuUrl', 'menuCode', 'changeCode', 'codeProblem_', 'saveCode_', 'menuLink', 'menuSeen',
@@ -63,12 +67,13 @@ function setup() {
   book = null;
   tab_(LOG, LOG_HEAD);
   tab_(ALERTS, ALERT_HEAD);
+  tab_(VISITS, VISIT_HEAD);
   var sheet = phonesSheet_();
   // Connections that were interrupted before the phone was written to the sheet.
   for (var id in tokens_()) if (!phone_(id)) p.deleteProperty('p_' + id);
   var list = cars_(), visitors = memos_();
   var owners = sheet.getDataRange().getDisplayValues().slice(1).filter(function (r) { return isOwner_(r); }).map(function (r) { return r[0]; });
-  console.log(VERSION + '판 준비 완료. 호수가 보이는 폰: ' + (owners.join(', ') || '없음') + '. 명단 ' + list.cars.length + '대, 읽지 못한 줄 ' + list.broken + '개, 미확인 차량 ' + (visitors ? visitors.length + '줄' : '탭의 첫 줄이 다름') + ', 공용 코드 ' + (p.getProperty('code') ? '있음' : '없음') + ', 코드 지문 ' + fingerprint_());
+  console.log(VERSION + '판 준비 완료. 호수가 보이는 폰: ' + (owners.join(', ') || '없음') + '. 명단 ' + list.cars.length + '대, 읽지 못한 줄 ' + list.broken + '개, 미확인 차량 ' + (visitors ? visitors.length + '줄' : '탭의 첫 줄이 다름') + ', 유효한 방문차량 ' + (visits_() ? visitors_().length + '대' : '탭의 첫 줄이 다름') + ', 공용 코드 ' + (p.getProperty('code') ? '있음' : '없음') + ', 코드 지문 ' + fingerprint_());
 }
 
 // A short mark of the pasted code: a missing or changed function gives a different one.
@@ -77,7 +82,7 @@ function fingerprint_() {
     var fn = globalThis[name];
     if (typeof fn !== 'function') throw new Error('Code.gs에 ' + name + ' 함수가 없습니다. 파일 전체를 다시 붙여 넣어 주세요.');
     return String(fn);
-  }).join('') + JSON.stringify([VERSION, LIMIT, PHONE_HEAD, LOG_HEAD, ALERT_HEAD, VISITORS, VISITOR_HEAD]);
+  }).join('') + JSON.stringify([VERSION, LIMIT, PHONE_HEAD, LOG_HEAD, ALERT_HEAD, VISITORS, VISITOR_HEAD, VISITS, VISIT_HEAD]);
   return Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, text.replace(/\s/g, ''), Utilities.Charset.UTF_8)
     .slice(0, 4).map(function (b) { return ('0' + (b & 255).toString(16)).slice(-2); }).join('');
 }
@@ -123,7 +128,7 @@ function doPost(e) {
     if (!lock.tryLock(15000)) out = { error: 'busy' };
     else {
       try {
-        out = req.action === 'login' ? login_(req) : req.action === 'find' ? find_(req) : req.action === 'memo' ? memo_(req) : { error: 'bad_request' };
+        out = req.action === 'login' ? login_(req) : req.action === 'find' ? find_(req) : req.action === 'memo' ? memo_(req) : req.action === 'visit' ? visit_(req) : { error: 'bad_request' };
         SpreadsheetApp.flush();
       } finally { lock.releaseLock(); }
     }
@@ -206,7 +211,9 @@ function find_(req) {
   cache.put('r_' + id, JSON.stringify(recent), 600);
 
   var list = cars_();
-  var same = list.cars.filter(function (c) { return c.last4 === last4 && (!whole || c.num === num && c.letter === letter); });
+  // Only apps that tell visiting cars apart get them. A car on the list is never shown as a visitor.
+  var all = req.visit !== 1 ? list.cars : list.cars.concat(visitors_().filter(function (v) { return !list.cars.some(function (c) { return key_(c) === key_(v); }); }));
+  var same = all.filter(function (c) { return c.last4 === last4 && (!whole || c.num === num && c.letter === letter); });
   var match = same.filter(function (c) { return !whole || c.region === region; });
   // Everything but the region was given: the app asks for the region instead of saying "not registered".
   var noRegion = !match.length && same.length > 0 && !region;
@@ -222,13 +229,18 @@ function find_(req) {
   if (today + 1 >= LIMIT.warnDay) alertOnce_(id, 'day', '하루에 ' + LIMIT.warnDay + '번 이상 조회했습니다.');
 
   if (phone.owner) return {
-    cars: (noRegion ? same : match).map(function (c) { return { unit: c.unit, plate: c.plate, note: c.note }; }),
+    cars: (noRegion ? same : match).map(function (c) { 
+      return c.visitor ? { unit: c.unit, plate: c.plate, visitor: true, until: c.until, times: c.times } : { unit: c.unit, plate: c.plate, note: c.note };
+    }),
     alerts: pending_(phone),
     memos: whole && miss ? memos_(region, num, letter, last4) : null
   };
   // Residents: plates to compare by eye, or one word. Sorted, so the order says nothing about the units.
-  if (!whole) return { cars: match.map(function (c) { return c.plate; }).sort().map(function (p) { return { plate: p }; }) };
-  return { result: match.length ? 'match' : noRegion ? 'region' : 'none' };
+  if (!whole) return {
+    cars: match.map(function (c) { return c.visitor ? { plate: c.plate, visitor: true } : { plate: c.plate }; })
+      .sort(function (a, b) { return a.plate < b.plate ? -1 : 1; })
+  };
+  return { result: match.length ? match[0].visitor ? 'visitor' : 'match' : noRegion ? 'region' : 'none' };
 }
 
 // ---- Unregistered cars that the owner wrote down. Only the owner's phone can read, add or delete them. ----
@@ -259,6 +271,55 @@ function memos_(region, num, letter, last4) {
   return rows.map(function (r, i) {
     return { row: i + 1, plate: r[1].normalize('NFC').replace(/[\s·.\-]/g, ''), date: r[0], state: r[2], text: r[3] };
   }).slice(1).filter(function (m) { return m.plate && (!last4 || m.plate === region + num + letter + last4); });
+}
+
+// ---- Visiting cars: registered by any connected phone, valid for a day ----
+function key_(c) { return c.region + c.num + c.letter + c.last4; }
+function visit_(req) {
+  var phone = who_(req.token);
+  if (phone.error) return phone;
+  var front = req.front || {}, car = { region: String(front.region || ''), num: String(front.num || ''), letter: String(front.letter || ''), last4: String(req.last4 || '') };
+  var unit = String(req.unit || '');
+  if (!/^([가-힣]{2,4})?\d{1,3}[가-힣]\d{4}$/.test(key_(car)) || !/^\d{4}$/.test(car.last4) || !/^\d{3,4}$/.test(unit)) return { error: 'bad_request' };
+  if (cars_().cars.some(function (c) { return key_(c) === key_(car); })) return { error: 'listed' };
+  tab_(VISITS, VISIT_HEAD);
+  var rows = visits_();
+  if (!rows) return { error: 'visit_tab' };
+  var time = function (ms) { return Utilities.formatDate(new Date(Date.now() + ms), TZ, 'yyyy-MM-dd HH:mm'); };
+  // The same car sent twice in a row, for example after a lost answer, is one registration.
+  var again = rows.filter(function (r) { return key_(r) === key_(car) && r.unit === unit && r.from === phone.id && r.at >= time(-600000) && r.until > time(0); })[0];
+  if (again) return { until: again.until };
+  if (rows.filter(function (r) { return r.from === phone.id && r.at.slice(0, 10) === stamp_('yyyy-MM-dd'); }).length >= LIMIT.visits) return { error: 'visit_limit' };
+  var sheet = tab_(VISITS, VISIT_HEAD), until = time(LIMIT.visitHours * 36e5);
+  add_(sheet, [time(0), (car.region ? car.region + ' ' : '') + car.num + car.letter + ' ' + car.last4, unit, phone.id, until]);
+  prune_(sheet);
+  return { until: until };
+}
+// Every row that can be read. null: the columns are not the expected ones.
+function visits_() {
+  var sheet = book_().getSheetByName(VISITS), out = [];
+  if (!sheet) return out;
+  var rows = sheet.getDataRange().getDisplayValues();
+  if (VISIT_HEAD.some(function (h, i) { return String(rows[0][i] || '').trim() !== h; })) return null;
+  rows.slice(1).forEach(function (r) {
+    var m = r[1].normalize('NFC').replace(/[\s·.\-]/g, '').match(/^([가-힣]{2,})?(\d+)([가-힣])(\d{4})$/);
+    if (m) out.push({ at: r[0].trim(), plate: r[1].trim(), unit: r[2].trim().replace(/호$/, ''), from: r[3].trim(), until: r[4].trim(), region: m[1] || '', num: m[2], letter: m[3], last4: m[4] });
+  });
+  return out;
+}
+// Cars that are valid now, once each, with the latest end and how often they were registered.
+function visitors_() {
+  var now = stamp_('yyyy-MM-dd HH:mm'), rows = visits_() || [], cars = {};
+  rows.forEach(function (r) {
+    if (!/^\d{4}-\d\d-\d\d \d\d:\d\d$/.test(r.until) || r.until <= now) return;
+    var k = key_(r);
+    if (!cars[k] || cars[k].until < r.until) cars[k] = r;
+  });
+  return Object.keys(cars).map(function (k) {
+    cars[k].visitor = true;
+    cars[k].times = rows.filter(function (r) { return key_(r) === k; }).length;
+    return cars[k];
+  });
 }
 
 // ---- Registered cars ----
