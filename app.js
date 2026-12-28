@@ -250,17 +250,50 @@ const OCR_FILES = [ // sizes after decompression, for the progress bar and a com
   ['keys', 'ocr/keys.txt', 59396]
 ];
 const OCR_TOTAL = OCR_FILES.reduce((n, f) => n + f[2], 0);
+// Kept in IndexedDB, not in Cache Storage: every app on this github.io address shares one Cache Storage,
+// and another app's service worker empties it whenever that app updates.
+const fileStore = async (mode, run) => {
+  const db = await new Promise((ok, no) => {
+    const r = indexedDB.open('e1nstower-ocr', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('files');
+    r.onsuccess = () => ok(r.result);
+    r.onerror = () => no(r.error);
+  });
+  try {
+    return await new Promise((ok, no) => {
+      const t = db.transaction('files', mode), r = run(t.objectStore('files'));
+      t.oncomplete = () => ok(r.result);
+      t.onerror = t.onabort = () => no(t.error);
+    });
+  } finally { db.close(); }
+};
+const fileKey = url => `${OCR_CACHE}/${url}`;
+const savedKeys = async () => new Set(await fileStore('readonly', s => s.getAllKeys()));
+const saveFile = (url, data) => fileStore('readwrite', s => s.put(data, fileKey(url)));
+// Files downloaded by earlier versions are moved over instead of being downloaded again.
+const moveOldFiles = async have => {
+  if (!await caches.has(OCR_CACHE)) return;
+  const c = await caches.open(OCR_CACHE);
+  for (const [, url, size] of OCR_FILES) {
+    if (have.has(fileKey(url))) continue;
+    const data = await (await c.match(url))?.arrayBuffer();
+    if (data?.byteLength !== size) continue;
+    await saveFile(url, data);
+    have.add(fileKey(url));
+  }
+  await caches.delete(OCR_CACHE);
+};
 const MB = n => Math.round(n / 1e6) + 'MB';
 let ocrSaved = null; // null until the phone has been checked, so nothing asks for a download too early
 let missing = OCR_TOTAL;
 // Looks for the files that are already on the phone. App updates never remove them.
 const checkSaved = async (tries = 3) => {
   try {
-    const c = await caches.open(OCR_CACHE), has = await Promise.all(OCR_FILES.map(f => c.match(f[1])));
-    missing = OCR_FILES.reduce((n, f, i) => n + (has[i] ? 0 : f[2]), 0);
+    const have = await savedKeys();
+    await moveOldFiles(have).catch(() => {});
+    missing = OCR_FILES.reduce((n, f) => n + (have.has(fileKey(f[1])) ? 0 : f[2]), 0);
     ocrSaved = !missing;
     if (ocrSaved) store.set('ocr', OCR_CACHE);
-    for (const k of await caches.keys()) if (k.startsWith('ocr-') && k !== OCR_CACHE) caches.delete(k);
   } catch {
     if (ocrSaved !== null) return;
     if (tries < 2) { ocrSaved = false; return; }
@@ -272,10 +305,10 @@ const checkSaved = async (tries = 3) => {
 const keepFiles = () => navigator.storage?.persist?.().catch(() => {});
 let downloading = null;
 const download = () => downloading ??= (async () => {
-  const c = await caches.open(OCR_CACHE);
+  const have = await savedKeys();
   let done = 0;
   for (const [, url, size] of OCR_FILES) {
-    if (!await c.match(url)) {
+    if (!have.has(fileKey(url))) {
       const r = await fetch(url);
       if (!r.ok) throw Error('download');
       const parts = [], reader = r.body.getReader();
@@ -287,7 +320,7 @@ const download = () => downloading ??= (async () => {
         if (bar) { bar.value = done + got; $('ocr-text').textContent = `${MB(OCR_TOTAL)} 중 ${MB(done + got)} 받았습니다.`; }
       }
       if (got !== size) throw Error('size');
-      await c.put(url, new Response(new Blob(parts)));
+      await saveFile(url, await new Blob(parts).arrayBuffer());
     }
     done += size;
   }
@@ -305,8 +338,11 @@ const call = (w, msg, move = []) => new Promise((ok, no) => {
   w.postMessage({ ...msg, id }, move);
 });
 const getReader = () => reader ??= (async () => {
-  const c = await caches.open(OCR_CACHE), files = {};
-  for (const [name, url] of OCR_FILES) files[name] = await (await c.match(url)).arrayBuffer();
+  const files = {};
+  for (const [name, url] of OCR_FILES) {
+    files[name] = await fileStore('readonly', s => s.get(fileKey(url)));
+    if (!files[name]) throw Error('file');
+  }
   const w = new Worker('ocr/worker.js');
   w.onmessage = e => { calls.get(e.data.id)?.(e.data); calls.delete(e.data.id); };
   w.onerror = () => { calls.forEach(f => f({ error: 'worker' })); calls.clear(); reader = null; };
