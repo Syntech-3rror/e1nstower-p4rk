@@ -218,10 +218,18 @@ const readPlates = async bmp => {
       const n = a.best.text.length - 5;
       const agree = (from, to) => again.length === 2 && again.every(x => x.best.text.length === a.best.text.length && x.best.text.slice(from, to) === a.best.text.slice(from, to));
       const low = list => Math.min(...list);
+      const frontSure = strict && agree(0, n + 1) && low(a.best.pr.slice(0, n)) > .8 && a.best.pr[n] > .7;
+      const last4Sure = agree(n + 1) && low(a.best.pr.slice(n + 1)) > .8 && a.best.cost < 6;
+      // Characters that are weak or read differently in another try, compared from the end of the plate.
+      const text = a.best.text, others = [tail, ...again.map(x => x.best.text)];
+      const doubt = [...text].map((ch, i) => a.best.pr[i] <= (i === n ? .7 : .8) || others.some(o => o[o.length - text.length + i] !== ch));
+      if (others.some(o => o.length > text.length)) doubt[0] = true;
+      // An unsure part without a single weak character is marked as a whole.
+      if (!frontSure && !doubt.slice(0, n + 1).some(Boolean)) doubt.fill(true, 0, n + 1);
+      if (!last4Sure && !doubt.slice(n + 1).some(Boolean)) doubt.fill(true, n + 1);
       found.push({
         region, num: a.best.text.slice(0, n), letter: a.best.text[n], last4: a.best.text.slice(n + 1),
-        frontSure: strict && agree(0, n + 1) && low(a.best.pr.slice(0, n)) > .8 && a.best.pr[n] > .7,
-        last4Sure: agree(n + 1) && low(a.best.pr.slice(n + 1)) > .8 && a.best.cost < 6,
+        frontSure, last4Sure, doubt,
         area: b.w * b.h, raw: a.raw
       });
     }
@@ -231,7 +239,7 @@ const readPlates = async bmp => {
       if (!m) continue;
       const top = lines.find(o => o !== low && /\d{1,3}[가-힣]?$/.test(o.raw) && Math.abs(o.b.x - low.b.x) < low.b.w * .5 && low.b.y - o.b.y > 0 && low.b.y - o.b.y < low.b.h * 2.2);
       const t = top?.raw.match(/^([가-힣]{2})?(\d{1,3})([가-힣]?)$/);
-      found.push({ region: t?.[1] && REGIONS.includes(t[1]) ? t[1] : '', num: t?.[2] || '', letter: m[1] || t?.[3] || '', last4: m[2], frontSure: false, last4Sure: false, area: low.b.w * low.b.h, raw: low.raw });
+      found.push({ region: t?.[1] && REGIONS.includes(t[1]) ? t[1] : '', num: t?.[2] || '', letter: m[1] || t?.[3] || '', last4: m[2], frontSure: false, last4Sure: false, doubt: Array((t?.[2] || '').length + 5).fill(true), area: low.b.w * low.b.h, raw: low.raw });
     }
     if (found.some(f => f.last4Sure)) break;
   }

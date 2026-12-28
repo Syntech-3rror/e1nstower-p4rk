@@ -3,16 +3,16 @@
  *
  * Bound to the sheet. Deploy as a web app: execute as "Me", access "Anyone".
  * The sheet itself stays private. This script answers only phones that were
- * connected with the shared code, and only when they send a whole plate: the last 4 digits
- * alone are refused. The owner's phone gets the matching car with its unit and note.
- * Every other phone only learns whether a plate is registered: no unit, plate or note is sent to it.
+ * connected with the shared code. The last 4 digits alone get the plates that have them,
+ * a whole plate only gets whether it is registered. Units and notes go to the owner's phone alone.
+ * No unit or note is ever sent to another phone.
  * No plate, code or address is written in this file.
  *
  * A web app has no "active" spreadsheet, so the sheet is opened by its ID. That needs
  * the permission for spreadsheets in general, but only the one saved by setup() is opened.
  */
 
-var VERSION = '6';
+var VERSION = '8';
 var APP_URL = 'https://syntech-3rror.github.io/e1nstower-p4rk/';
 var TZ = 'Asia/Seoul';
 var LIST = '명단', PHONES = '연결된 폰', LOG = '사용 기록', ALERTS = '알림';
@@ -80,20 +80,25 @@ function fingerprint_() {
   return Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, text.replace(/\s/g, ''), Utilities.Charset.UTF_8)
     .slice(0, 4).map(function (b) { return ('0' + (b & 255).toString(16)).slice(-2); }).join('');
 }
-/** Lookups as the owner's phone, through the same path as the app. Run before deploying. No plate is written to the log. */
+/** Lookups as the owner's phone and as a resident's, through the same path as the app. Run before deploying. No plate is written to the log. */
 function checkApp() {
-  var row = phonesSheet_().getDataRange().getDisplayValues().slice(1).filter(isOwner_)[0], real = tokens_, car = cars_().cars[0];
+  var row = phonesSheet_().getDataRange().getDisplayValues().slice(1).filter(isOwner_)[0], tokens = tokens_, owner = isOwner_, car = cars_().cars[0];
   if (!row) throw new Error('호수가 보이는 폰이 없습니다.');
   if (!car) throw new Error('명단에 차가 없습니다.');
   var ask = function (front) {
     return JSON.parse(doPost({ postData: { contents: JSON.stringify({ action: 'find', token: 'check', last4: car.last4, front: front }) } }).getContent());
   };
-  var say = function (r) { return r.cars ? (r.cars.length ? '등록' : '미등록') : r.error === 'bad_request' ? '거절' : r.error; };
+  var say = function (r) { return r.cars ? r.cars.length + '대' + (r.cars.some(function (c) { return 'unit' in c || 'note' in c; }) ? '(호수 포함)' : '') : r.result === 'match' ? '등록' : r.result === 'none' ? '미등록' : r.error || r.result; };
+  var all = function () {
+    return '전체 번호 ' + say(ask({ region: car.region, num: car.num, letter: car.letter })) +
+      ', 앞자리만 다른 번호 ' + say(ask({ region: car.region, num: '00', letter: car.letter })) + ', 뒤 4자리만 ' + say(ask(null));
+  };
   tokens_ = function () { var o = {}; o[row[0]] = hash_('check'); return o; }; // only for this run
   try {
-    console.log('점검 결과: 전체 번호 ' + say(ask({ region: car.region, num: car.num, letter: car.letter })) +
-      ', 앞자리만 다른 번호 ' + say(ask({ region: car.region, num: '00', letter: car.letter })) + ', 뒤 4자리만 ' + say(ask(null)));
-  } finally { tokens_ = real; }
+    var mine = all();
+    isOwner_ = function () { return false; };
+    console.log('점검 결과: 본인 폰은 ' + mine + '. 입주민 폰은 ' + all() + '.');
+  } finally { tokens_ = tokens; isOwner_ = owner; }
 }
 
 // ---- Web app ----
@@ -170,8 +175,8 @@ function login_(req) {
 function find_(req) {
   var last4 = String(req.last4 || '');
   var front = req.front || {}, region = String(front.region || ''), num = String(front.num || ''), letter = String(front.letter || '');
-  // The last 4 digits alone never get an answer.
-  if (!/^\d{4}$/.test(last4) || !/^\d{1,3}$/.test(num) || !/^[가-힣]$/.test(letter)) return { error: 'bad_request' };
+  if (!/^\d{4}$/.test(last4)) return { error: 'bad_request' };
+  var whole = /^\d{1,3}$/.test(num) && /^[가-힣]$/.test(letter);
   var hash = hash_(String(req.token || '')), all = tokens_(), id = '';
   for (var k in all) if (all[k] === hash) id = k;
   if (!id) return { error: 'auth' };
@@ -193,8 +198,8 @@ function find_(req) {
   cache.put('r_' + id, JSON.stringify(recent), 600);
 
   var list = cars_();
-  var same = list.cars.filter(function (c) { return c.num === num && c.letter === letter && c.last4 === last4; });
-  var match = same.filter(function (c) { return c.region === region; });
+  var same = list.cars.filter(function (c) { return c.last4 === last4 && (!whole || c.num === num && c.letter === letter); });
+  var match = same.filter(function (c) { return !whole || c.region === region; });
   // Everything but the region was given: the app asks for the region instead of saying "not registered".
   var noRegion = !match.length && same.length > 0 && !region;
   // A list that cannot be read in full must not be used to call a car unregistered.
@@ -212,7 +217,8 @@ function find_(req) {
     cars: (noRegion ? same : match).map(function (c) { return { unit: c.unit, plate: c.plate, note: c.note }; }),
     alerts: pending_(phone)
   };
-  // Residents: one word.
+  // Residents: plates to compare by eye, or one word. Sorted, so the order says nothing about the units.
+  if (!whole) return { cars: match.map(function (c) { return c.plate; }).sort().map(function (p) { return { plate: p }; }) };
   return { result: match.length ? 'match' : noRegion ? 'region' : 'none' };
 }
 

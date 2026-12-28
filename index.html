@@ -18,14 +18,18 @@
 <label class="btn ghost album pick">앨범에서 사진 고르기<input id="file-album" type="file" accept="image/*" aria-label="앨범에서 사진 고르기"></label>
 <p class="or">번호로 찾기</p>
 <div class="entry"><i></i>
-<label>앞자리와 한글<input id="front" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="14" placeholder="123가"></label>
+<label>앞 숫자<input id="num" inputmode="numeric" autocomplete="off" maxlength="3" placeholder="123"></label>
+<div class="cell"><span id="letter-name">한글</span><button type="button" id="letter" aria-labelledby="letter-name letter" aria-controls="board" aria-expanded="false"></button></div>
 <label>뒤 4자리<input id="last4" inputmode="numeric" autocomplete="off" maxlength="4" placeholder="0000"></label></div>
-<p class="hint">번호판에 적힌 번호를 모두 넣어 주세요. 예: 123가 4567</p>
+<div id="board" role="group" aria-label="한글 고르기" hidden></div>
+<button type="button" id="region-open">번호판에 지역 이름이 있어요</button>
+<label id="region-box" hidden>지역 이름 <select id="region"></select></label>
+<p class="hint">뒤 4자리만 넣어도 후보를 보여 줍니다.</p>
 </div>
 </div></header>
 <dialog id="cam" aria-label="번호판 촬영"><video id="live" autoplay muted playsinline></video><div id="guide"></div><p>번호판을 노란 칸에 크게 맞춰 주세요.</p>
 <div class="bar"><button type="button" id="cam-close" class="btn">닫기</button><button type="button" id="snap" class="btn shoot">찍기</button></div></dialog>
-<main><div id="result" aria-live="polite"></div><div id="setup"></div></main>
+<main><div id="result" aria-live="polite"></div><div id="recent"></div><div id="setup"></div></main>
 <footer><div class="in" id="foot"></div></footer>
 <script src="app.js"></script>
 </body></html>
