@@ -90,7 +90,7 @@ const find = async p => {
   const near = same.filter(c => c.num === p.num && c.letter === p.letter);
   const cars = near.filter(c => c.region === p.region);
   showAlerts(d.alerts);
-  return { result: cars.length ? 'match' : near.length && !p.region ? 'region' : 'none', cars };
+  return { result: cars.length ? 'match' : near.length && !p.region ? 'region' : 'none', cars, memos: Array.isArray(d.memos) ? d.memos : null };
 };
 
 // ---- Result screens ----
@@ -122,7 +122,39 @@ const showResult = (got, p, fromPhoto) => {
     btn('지역 이름 넣기', () => { front.focus(); front.setSelectionRange(0, 0); }), next);
   show('no', el('h2', '', '등록 명단에 없습니다'), fromPhoto ? shot() : null, plate(p.num ? plateText(p) : '···· ' + p.last4),
     el('p', '', got.other ? '뒤 4자리가 같은 등록 차량은 있지만 번호 전체가 다릅니다.' : fromPhoto ? '사진에서 읽은 번호입니다. 실제 번호판과 같은지 한 번 봐 주세요.' : '넣은 번호가 실제 번호판과 같은지 한 번 봐 주세요.'),
-    fromPhoto ? btn('번호가 다르게 읽혔어요', () => toManual('사진과 비교해 위 칸에서 틀린 글자를 고쳐 주세요.', p)) : null, next);
+    fromPhoto ? btn('번호가 다르게 읽혔어요', () => toManual('사진과 비교해 위 칸에서 틀린 글자를 고쳐 주세요.', p)) : null,
+    got.memos && p.num ? memoBox(got, p) : null, next);
+};
+// Owner's phone only: notes about this unregistered car, kept in the private sheet.
+const memoBox = (got, p) => {
+  const box = el('div', 'cand memo'), err = el('p', 'err');
+  const send = async (b, text, body) => {
+    if (b.disabled) return;
+    b.disabled = true;
+    b.textContent = text;
+    err.textContent = '';
+    const d = await askSheet({ action: 'memo', token: store.get('token'), last4: p.last4, front: { region: p.region, num: p.num, letter: p.letter }, ...body });
+    if (Array.isArray(d.memos)) { got.memos = d.memos; return draw(); }
+    if (d.error === 'auth') return showProblem('auth');
+    draw(body.text);
+    err.textContent = d.error === 'memo_tab' ? '시트의 "미확인 차량" 탭 첫 줄이 바뀌어 처리하지 못했습니다.' : '처리됐는지 확인하지 못했습니다. 이 번호를 다시 찾아 확인해 주세요.';
+  };
+  const draw = (typed = '') => {
+    const input = el('input');
+    Object.assign(input, { type: 'text', maxLength: 200, autocomplete: 'off', placeholder: '비워 두면 번호만 남깁니다', value: typed });
+    const add = btn('메모 남기기', () => send(add, '남기는 중입니다', { op: 'add', text: input.value }));
+    input.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing) add.click(); });
+    box.replaceChildren(...got.memos.map(m => {
+      const del = btn('삭제', () => {
+        if (del.dataset.sure) return send(del, '삭제 중', { op: 'delete', memo: { date: m.date, state: m.state, text: m.text } });
+        del.dataset.sure = '1';
+        del.textContent = '정말 삭제';
+      }, 'ghost');
+      return el('div', 'row', el('p', '', [m.date, m.state, m.text].filter(Boolean).join(' · ')), del);
+    }), el('label', 'text', '이 차 메모', input), add, err);
+  };
+  draw();
+  return box;
 };
 
 const PROBLEMS = {

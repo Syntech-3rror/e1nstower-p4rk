@@ -41,6 +41,7 @@ h2{font-size:32px}
 .cand{display:grid;gap:10px;padding:14px;background:#fff;color:#101820;border-radius:12px}
 .cand .row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 12px}
 .cand strong{font-size:20px}
+.memo .row{flex-wrap:nowrap}.memo .row .btn{width:auto;min-height:44px;flex:none;font-size:15px}.memo .text input{background:#fff;color:#101820}.memo .err{color:#b01c13;font-weight:600}.memo .err:empty{display:none}
 .shot{width:100%;max-height:220px;object-fit:contain;background:#0003;border-radius:10px}
 .setup{border-top:1px solid var(--line)}
 .setup:first-child{border-top:0}

@@ -12,12 +12,13 @@
  * the permission for spreadsheets in general, but only the one saved by setup() is opened.
  */
 
-var VERSION = '8';
+var VERSION = '9';
 var APP_URL = 'https://syntech-3rror.github.io/e1nstower-p4rk/';
 var TZ = 'Asia/Seoul';
-var LIST = '명단', PHONES = '연결된 폰', LOG = '사용 기록', ALERTS = '알림';
+var LIST = '명단', PHONES = '연결된 폰', LOG = '사용 기록', ALERTS = '알림', VISITORS = '미확인 차량';
 var PHONE_HEAD = ['폰', '기기', '상태', '관리자', '연결한 때', '마지막 사용', '메모'];
 var LOG_HEAD = ['날짜', '폰', '조회', '명단에 없던 조회', '처음', '마지막'];
+var VISITOR_HEAD = ['날짜', '차량번호', '상태', '내용'];
 var ALERT_HEAD = ['시각', '폰', '내용', '확인함'];
 var LIMIT = {
   codeFails: 10,       // wrong codes in 10 minutes, all phones together
@@ -34,7 +35,7 @@ var LIMIT = {
 };
 
 var FUNCTIONS = [
-  'book_', 'setup', 'fingerprint_', 'checkApp', 'doGet', 'doPost', 'json_', 'login_', 'find_', 'cars_',
+  'book_', 'setup', 'fingerprint_', 'checkApp', 'doGet', 'doPost', 'json_', 'login_', 'who_', 'find_', 'memo_', 'memos_', 'cars_',
   'props_', 'tokens_', 'isOwner_', 'phone_', 'tab_', 'pick_', 'yes_', 'phonesSheet_', 'cleanCode_', 'hash_',
   'random_', 'kind_', 'stamp_', 'todayRows_', 'log_', 'add_', 'prune_', 'alert_', 'alertOnce_', 'pending_', 'onOpen',
   'ask_', 'say_', 'link_', 'menuUrl', 'menuCode', 'changeCode', 'codeProblem_', 'saveCode_', 'menuLink', 'menuSeen',
@@ -65,9 +66,9 @@ function setup() {
   var sheet = phonesSheet_();
   // Connections that were interrupted before the phone was written to the sheet.
   for (var id in tokens_()) if (!phone_(id)) p.deleteProperty('p_' + id);
-  var list = cars_();
+  var list = cars_(), visitors = memos_();
   var owners = sheet.getDataRange().getDisplayValues().slice(1).filter(function (r) { return isOwner_(r); }).map(function (r) { return r[0]; });
-  console.log(VERSION + '판 준비 완료. 호수가 보이는 폰: ' + (owners.join(', ') || '없음') + '. 명단 ' + list.cars.length + '대, 읽지 못한 줄 ' + list.broken + '개, 공용 코드 ' + (p.getProperty('code') ? '있음' : '없음') + ', 코드 지문 ' + fingerprint_());
+  console.log(VERSION + '판 준비 완료. 호수가 보이는 폰: ' + (owners.join(', ') || '없음') + '. 명단 ' + list.cars.length + '대, 읽지 못한 줄 ' + list.broken + '개, 미확인 차량 ' + (visitors ? visitors.length + '줄' : '탭의 첫 줄이 다름') + ', 공용 코드 ' + (p.getProperty('code') ? '있음' : '없음') + ', 코드 지문 ' + fingerprint_());
 }
 
 // A short mark of the pasted code: a missing or changed function gives a different one.
@@ -76,7 +77,7 @@ function fingerprint_() {
     var fn = globalThis[name];
     if (typeof fn !== 'function') throw new Error('Code.gs에 ' + name + ' 함수가 없습니다. 파일 전체를 다시 붙여 넣어 주세요.');
     return String(fn);
-  }).join('') + JSON.stringify([VERSION, LIMIT, PHONE_HEAD, LOG_HEAD, ALERT_HEAD]);
+  }).join('') + JSON.stringify([VERSION, LIMIT, PHONE_HEAD, LOG_HEAD, ALERT_HEAD, VISITORS, VISITOR_HEAD]);
   return Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, text.replace(/\s/g, ''), Utilities.Charset.UTF_8)
     .slice(0, 4).map(function (b) { return ('0' + (b & 255).toString(16)).slice(-2); }).join('');
 }
@@ -122,7 +123,7 @@ function doPost(e) {
     if (!lock.tryLock(15000)) out = { error: 'busy' };
     else {
       try {
-        out = req.action === 'login' ? login_(req) : req.action === 'find' ? find_(req) : { error: 'bad_request' };
+        out = req.action === 'login' ? login_(req) : req.action === 'find' ? find_(req) : req.action === 'memo' ? memo_(req) : { error: 'bad_request' };
         SpreadsheetApp.flush();
       } finally { lock.releaseLock(); }
     }
@@ -172,16 +173,23 @@ function login_(req) {
   return { token: token, name: id, alerts: pending_(phone_(id)) };
 }
 
+// The connected phone that a request comes from, or an error.
+function who_(token) {
+  var hash = hash_(String(token || '')), all = tokens_(), id = '';
+  for (var k in all) if (all[k] === hash) id = k;
+  if (!id) return { error: 'auth' };
+  var phone = phone_(id);
+  return phone && phone.state === '사용' ? phone : { error: 'blocked' };
+}
+
 function find_(req) {
   var last4 = String(req.last4 || '');
   var front = req.front || {}, region = String(front.region || ''), num = String(front.num || ''), letter = String(front.letter || '');
   if (!/^\d{4}$/.test(last4)) return { error: 'bad_request' };
   var whole = /^\d{1,3}$/.test(num) && /^[가-힣]$/.test(letter);
-  var hash = hash_(String(req.token || '')), all = tokens_(), id = '';
-  for (var k in all) if (all[k] === hash) id = k;
-  if (!id) return { error: 'auth' };
-  var phone = phone_(id);
-  if (!phone || phone.state !== '사용') return { error: 'blocked' };
+  var phone = who_(req.token);
+  if (phone.error) return phone;
+  var id = phone.id;
 
   var cache = CacheService.getScriptCache(), now = Date.now();
   var recent = JSON.parse(cache.get('r_' + id) || '[]').filter(function (t) { return now - t < 600000; });
@@ -215,11 +223,42 @@ function find_(req) {
 
   if (phone.owner) return {
     cars: (noRegion ? same : match).map(function (c) { return { unit: c.unit, plate: c.plate, note: c.note }; }),
-    alerts: pending_(phone)
+    alerts: pending_(phone),
+    memos: whole && miss ? memos_(region, num, letter, last4) : null
   };
   // Residents: plates to compare by eye, or one word. Sorted, so the order says nothing about the units.
   if (!whole) return { cars: match.map(function (c) { return c.plate; }).sort().map(function (p) { return { plate: p }; }) };
   return { result: match.length ? 'match' : noRegion ? 'region' : 'none' };
+}
+
+// ---- Unregistered cars that the owner wrote down. Only the owner's phone can read, add or delete them. ----
+function memo_(req) {
+  var phone = who_(req.token);
+  if (phone.error) return phone;
+  var front = req.front || {}, region = String(front.region || ''), num = String(front.num || ''), letter = String(front.letter || ''), last4 = String(req.last4 || '');
+  if (!phone.owner || !/^([가-힣]{2,})?\d{1,3}[가-힣]\d{4}$/.test(region + num + letter + last4) || !/^\d{4}$/.test(last4)) return { error: 'bad_request' };
+  var old = memos_(region, num, letter, last4);
+  if (!old) return { error: 'memo_tab' };
+  if (req.op === 'add') {
+    // A leading "=" would turn the text into a formula.
+    var text = String(req.text || '').replace(/\s+/g, ' ').replace(/^[=\s]+/, '').trim().slice(0, 200);
+    add_(tab_(VISITORS, VISITOR_HEAD), [stamp_('yyyy-MM-dd'), (region ? region + ' ' : '') + num + letter + ' ' + last4, '미확인', text]);
+  } else if (req.op === 'delete') {
+    var gone = req.memo || {}, at = -1;
+    old.forEach(function (m, i) { if (at < 0 && m.date === gone.date && m.state === gone.state && m.text === gone.text) at = i; });
+    if (at >= 0) book_().getSheetByName(VISITORS).deleteRows(old[at].row, 1);
+  } else return { error: 'bad_request' };
+  return { memos: memos_(region, num, letter, last4) };
+}
+// Rows of one plate, or all rows without a plate. null: the columns are not the expected ones.
+function memos_(region, num, letter, last4) {
+  var sheet = book_().getSheetByName(VISITORS);
+  if (!sheet) return [];
+  var rows = sheet.getDataRange().getDisplayValues();
+  if (VISITOR_HEAD.some(function (h, i) { return String(rows[0][i] || '').trim() !== h; })) return null;
+  return rows.map(function (r, i) {
+    return { row: i + 1, plate: r[1].normalize('NFC').replace(/[\s·.\-]/g, ''), date: r[0], state: r[2], text: r[3] };
+  }).slice(1).filter(function (m) { return m.plate && (!last4 || m.plate === region + num + letter + last4); });
 }
 
 // ---- Registered cars ----
