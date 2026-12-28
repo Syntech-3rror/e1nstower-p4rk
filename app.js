@@ -1,11 +1,10 @@
 /* Registered-car check. No plates, codes or sheet addresses are kept in this file. */
 {
 const $ = id => document.getElementById(id);
-const out = $('result'), num = $('num'), letter = $('letter'), last4 = $('last4'), region = $('region'), board = $('board');
+const out = $('result'), front = $('front'), last4 = $('last4');
 let turn = 0;             // goes up with every new question, so late answers are dropped
 let found = null;         // answer being shown: { key, result, cars }
 let photoUrl = '';
-let pending = null;       // photo that waits for a check or for typing: { message, doubt, auto }
 let timer = 0;
 
 // ---- DOM helper: every value goes in as text, never as markup ----
@@ -41,53 +40,11 @@ const parsePlate = s => {
   return m && { region: m[1] || '', num: m[2], letter: m[3], last4: m[4] };
 };
 const plateText = p => (p.region ? p.region + ' ' : '') + p.num + p.letter + ' ' + p.last4;
-// Digits, letter and last 4 digits must all be there. Only plates with a region have a single leading digit.
-const isWhole = p => /^\d{4}$/.test(p.last4) && !!p.letter && (/^\d{2,3}$/.test(p.num) || !!p.region && /^\d$/.test(p.num));
-
-// ---- Entry: region (only when needed), digits, letter, last 4 digits ----
-const REGIONS = ['서울', '부산', '대구', '인천', '광주', '대전', '울산', '세종', '경기', '강원', '충북', '충남', '전북', '전남', '경북', '경남', '제주'];
-const LETTERS = '가나다라마바사아자하거너더러머버서어저허고노도로모보소오조호구누두루무부수우주배'; // the letters used on plates
-const entry = () => ({ region: region.value, num: num.value, letter: letter.value, last4: last4.value });
-const showRegion = on => { $('region-box').hidden = !on; $('region-open').hidden = on; };
-const drawLetter = () => { letter.textContent = letter.value || '가'; letter.classList.toggle('empty', !letter.value); };
-const openBoard = on => { board.hidden = !on; letter.setAttribute('aria-expanded', on); };
-// doubt: one mark for each character of digits + letter + last 4 digits
-const markBoxes = (p, doubt = []) => {
-  const n = p.num.length;
-  num.parentNode.classList.toggle('doubt', doubt.slice(0, n).some(Boolean));
-  letter.parentNode.classList.toggle('doubt', !!doubt[n]);
-  last4.parentNode.classList.toggle('doubt', doubt.slice(n + 1).some(Boolean));
+// Region, digits, letter and last 4 digits must all be there. Only plates with a region have a single leading digit.
+const wholePlate = (a, b) => {
+  const p = parsePlate(a + b);
+  return p && p.num.length <= 3 && (p.num.length > 1 || p.region) ? p : null;
 };
-const setEntry = (p = {}, doubt) => {
-  region.value = REGIONS.includes(p.region) ? p.region : '';
-  num.value = p.num || '';
-  letter.value = p.letter || '';
-  last4.value = p.last4 || '';
-  showRegion(!!region.value);
-  drawLetter();
-  openBoard(false);
-  markBoxes(entry(), doubt);
-};
-// Goes to the first part that is still missing.
-const focusMissing = () => {
-  if (!num.value) num.focus({ preventScroll: true });
-  else if (!letter.value) openBoard(true);
-  else if (last4.value.length !== 4) last4.focus({ preventScroll: true });
-};
-region.append(...['', ...REGIONS].map(r => { const o = el('option', '', r || '없음'); o.value = r; return o; }));
-board.append(...[...LETTERS].map(k => {
-  const b = el('button', '', k);
-  b.type = 'button';
-  b.onclick = () => {
-    letter.value = k;
-    drawLetter();
-    openBoard(false);
-    if (last4.value.length !== 4) last4.focus({ preventScroll: true });
-    edited('letter');
-  };
-  return b;
-}));
-drawLetter();
 
 // ---- Private list: the owner's phone gets the matching car, other phones only yes or no ----
 const store = {
@@ -139,8 +96,7 @@ const find = async p => {
 // ---- Result screens ----
 const showFull = fromPhoto => {
   show('ask', el('h2', '', '번호 전체를 넣어 주세요'), fromPhoto ? shot() : null,
-    el('p', '', '뒤 4자리만으로는 확인하지 않습니다. 앞 숫자와 한글까지 넣어 주세요. 예: 123가 4567'));
-  focusMissing();
+    el('p', '', '뒤 4자리만으로는 확인하지 않습니다. 앞자리 숫자와 한글까지 넣어 주세요. 예: 123가'));
 };
 // Every registered car with these last 4 digits. Registered only after the whole plate was compared by eye.
 const showPick = (got, p, fromPhoto) => {
@@ -149,7 +105,7 @@ const showPick = (got, p, fromPhoto) => {
     el('p', '', '실제 번호판과 전체 번호가 같은지 봐 주세요.'),
     ...got.cars.map(c => el('div', 'cand', el('div', 'row', plate(plateText(c)), c.unit && el('strong', '', c.unit + '호')), c.note && el('p', 'note', c.note),
       btn('맞아요', () => {
-        setEntry(c);
+        front.value = plateText(c).slice(0, -5);
         found = { key: plateText(c), result: 'match', cars: [c] };
         showResult(found, c, fromPhoto);
       }))),
@@ -158,16 +114,15 @@ const showPick = (got, p, fromPhoto) => {
 const showResult = (got, p, fromPhoto) => {
   if (got.result === 'full') return showFull(fromPhoto);
   if (got.result === 'pick') return showPick(got, p, fromPhoto);
-  if (p.num && got.result !== 'region') addRecent(p);
   const next = btn('다음 차 확인', reset, 'ghost');
   if (got.result === 'match') return show('yes', el('h2', '', '등록 차량입니다'),
     ...got.cars.flatMap(c => [c.unit && el('div', 'unit', c.unit + '호'), c.note && el('p', 'note', c.note)]), plate(plateText(p)), next);
   if (got.result === 'region') return show('ask', el('h2', '', '번호 전체를 넣어 주세요'), plate(plateText(p)),
-    el('p', '', '번호판에 서울, 경기 같은 지역 이름이 있으면 위 칸에서 골라 주세요.'),
-    btn('지역 이름 고르기', () => { showRegion(true); region.focus(); try { region.showPicker(); } catch {} }), next);
+    el('p', '', '번호판 앞에 서울, 경기 같은 지역 이름이 있으면 앞자리 칸에 함께 넣어 주세요. 예: 서울 12가'),
+    btn('지역 이름 넣기', () => { front.focus(); front.setSelectionRange(0, 0); }), next);
   show('no', el('h2', '', '등록 명단에 없습니다'), fromPhoto ? shot() : null, plate(p.num ? plateText(p) : '···· ' + p.last4),
     el('p', '', got.other ? '뒤 4자리가 같은 등록 차량은 있지만 번호 전체가 다릅니다.' : fromPhoto ? '사진에서 읽은 번호입니다. 실제 번호판과 같은지 한 번 봐 주세요.' : '넣은 번호가 실제 번호판과 같은지 한 번 봐 주세요.'),
-    fromPhoto ? btn('번호가 다르게 읽혔어요', () => toManual('사진과 비교해 위 칸에서 틀린 글자를 고친 뒤 찾기를 눌러 주세요.', p)) : null, next);
+    fromPhoto ? btn('번호가 다르게 읽혔어요', () => toManual('사진과 비교해 위 칸에서 틀린 글자를 고쳐 주세요.', p)) : null, next);
 };
 
 const PROBLEMS = {
@@ -194,12 +149,13 @@ const showWaiting = () => show('ask', el('h2', '', '명단에서 찾는 중입�
 // ---- Manual lookup ----
 const lookup = async (fromPhoto = false) => {
   clearTimeout(timer);
-  pending = null;
-  const mine = ++turn, typed = entry();
-  markBoxes(typed);
-  if (typed.last4.length !== 4) { out.replaceChildren(); return; }
-  const whole = isWhole(typed);
-  const p = whole ? typed : { region: '', num: '', letter: '', last4: typed.last4 }, key = plateText(p);
+  // A full plate pasted into the first box is split into the two boxes.
+  const pasted = parsePlate(front.value);
+  if (pasted) { front.value = plateText(pasted).slice(0, -5); last4.value = pasted.last4; }
+  const mine = ++turn;
+  if (last4.value.length !== 4) { out.replaceChildren(); return; }
+  // Without the whole plate, the last 4 digits get candidates.
+  const p = wholePlate(front.value, last4.value) || { region: '', num: '', letter: '', last4: last4.value }, key = plateText(p);
   if (found?.key !== key) {
     showWaiting();
     try {
@@ -211,55 +167,19 @@ const lookup = async (fromPhoto = false) => {
   showResult(found, p, fromPhoto);
 };
 const stopPhoto = () => { turn++; };
-// After every change of a box. A whole photo reading waits for its button, everything else is looked up when complete.
-function edited(part) {
+last4.addEventListener('input', () => {
+  stopPhoto();
+  const v = last4.value.replace(/\D/g, '');
+  if (v !== last4.value) last4.value = v;
+  if (v.length === 4 && document.activeElement === last4) last4.blur(); // closes the keyboard so the result is visible
+  lookup();
+});
+front.addEventListener('input', () => {
   stopPhoto();
   clearTimeout(timer);
-  if (pending) {
-    const d = pending.doubt, n = d.length - 5;
-    pending.doubt = part === 'num' ? [...Array(num.value.length).fill(false), ...d.slice(n)]
-      : d.map((x, i) => x && !(part === 'letter' ? i === n : part === 'last4' && i > n));
-    drawPending();
-    const p = entry(), ready = isWhole(p) || !p.num && !p.letter && p.last4.length === 4;
-    if (pending.auto && ready) timer = setTimeout(lookup, part === 'num' ? 500 : 0, true);
-    return;
-  }
-  // Waits a moment for the third digit.
-  if (part === 'num') timer = setTimeout(lookup, 500);
-  else if (last4.value.length === 4 || out.firstChild) lookup();
-}
-const digitsOnly = input => {
-  const v = input.value.replace(/\D/g, '');
-  if (v !== input.value) input.value = v;
-  return v;
-};
-num.addEventListener('input', () => {
-  const v = digitsOnly(num);
-  if (document.activeElement === num && (!pending || pending.auto)) {
-    if (v.length > 1 && !letter.value) openBoard(true);
-    if (v.length === 3) letter.value && last4.value.length !== 4 ? last4.focus() : num.blur(); // blur closes the keyboard
-  }
-  edited('num');
+  timer = setTimeout(lookup, 500); // waits for Hangul composition
 });
-last4.addEventListener('input', () => {
-  const v = digitsOnly(last4);
-  if (v.length === 4 && document.activeElement === last4) last4.blur();
-  edited('last4');
-});
-letter.onclick = () => { document.activeElement?.blur(); openBoard(board.hidden); };
-region.onchange = () => edited('region');
-$('region-open').onclick = () => { showRegion(true); region.focus(); };
-for (const i of [num, last4]) {
-  i.addEventListener('keydown', e => { if (e.key === 'Enter') { i.blur(); lookup(!!pending); } });
-  i.addEventListener('paste', e => {
-    const p = parsePlate(e.clipboardData?.getData('text'));
-    if (!p) return;
-    e.preventDefault();
-    setEntry(p);
-    i.blur();
-    lookup();
-  });
-}
+for (const i of [front, last4]) i.addEventListener('keydown', e => { if (e.key === 'Enter') { i.blur(); lookup(); } });
 
 function clearPhoto() {
   if (photoUrl) URL.revokeObjectURL(photoUrl);
@@ -269,64 +189,24 @@ function reset() {
   stopPhoto();
   clearTimeout(timer);
   clearPhoto();
-  setEntry();
-  pending = null;
+  front.value = last4.value = '';
   found = null;
   out.replaceChildren();
   scrollTo({ top: 0 });
 }
 
 // Photo could not be trusted: never says "not registered", hands over to typing.
-function toManual(message, guess = {}, doubt = []) {
+function toManual(message, guess = {}) {
   clearTimeout(timer);
   turn++;
-  setEntry(guess);
-  // A guess without all its parts has no marks to line up with.
-  pending = { message, doubt: doubt.length === num.value.length + 5 ? doubt : Array(num.value.length + 5).fill(false), auto: !isWhole(entry()) };
-  drawPending();
+  front.value = guess.num && guess.letter ? plateText({ ...guess, last4: '' }).trim() : '';
+  last4.value = /^\d{4}$/.test(guess.last4 || '') ? guess.last4 : '';
+  const p = wholePlate(front.value, last4.value);
+  show('ask', el('h2', '', '번호를 직접 입력해 주세요'), el('p', '', message), shot(),
+    p ? btn(`${plateText(p)} 맞아요, 이 번호로 찾기`, () => lookup(true)) : null);
   scrollTo({ top: 0 });
   // With a full guess the keyboard stays closed, so the photo and the guess can be compared.
-  if (!isWhole(entry())) focusMissing();
-}
-// The reading, with unsure characters coloured. Touching one goes to its place.
-function drawPending() {
-  const p = entry(), { message, doubt } = pending, n = p.num.length;
-  markBoxes(p, doubt);
-  const chars = [...p.num + p.letter + p.last4].map((ch, i) => {
-    if (!doubt[i]) return i === n + 1 ? ' ' + ch : ch;
-    const b = el('button', 'q', ch);
-    b.type = 'button';
-    b.setAttribute('aria-label', `${ch}, 확실하지 않은 글자 고치기`);
-    b.onclick = () => {
-      if (i === n) return openBoard(true);
-      const box = i < n ? num : last4, at = i < n ? i : i - n - 1;
-      box.focus();
-      box.setSelectionRange(at, at + 1);
-    };
-    return i === n + 1 ? el('span', '', ' ', b) : b;
-  });
-  const whole = isWhole(p);
-  show('ask', el('h2', '', '번호를 직접 입력해 주세요'), el('p', '', message), shot(),
-    whole ? el('div', 'plate', el('i'), el('b', '', p.region ? p.region + ' ' : '', ...chars)) : null,
-    whole && doubt.some(Boolean) ? el('p', '', '색칠된 글자가 확실하지 않습니다. 다르면 눌러서 고쳐 주세요.') : null,
-    whole ? btn('이 번호로 찾기', () => lookup(true)) : null);
-}
-
-// ---- Recent plates: off unless this phone's user turns it on, kept only on this phone ----
-const recentOn = () => store.get('recentOn') === '1';
-const recent = () => { try { return JSON.parse(store.get('recent') || '[]').filter(isWhole); } catch { return []; } };
-const setRecent = on => { store.set('recentOn', on ? '1' : ''); if (!on) store.set('recent', ''); drawSetup(); };
-function addRecent({ region, num, letter, last4 }) {
-  if (!recentOn()) return;
-  const p = { region, num, letter, last4 }, key = plateText(p);
-  store.set('recent', JSON.stringify([p, ...recent().filter(r => plateText(r) !== key)].slice(0, 10)));
-  drawRecent();
-}
-function drawRecent() {
-  const list = store.get('token') && recentOn() ? recent() : [];
-  $('recent').replaceChildren(...list.length ? [el('section', 'setup', el('div', 'in', el('p', 'sub', '최근 확인 번호'),
-    el('div', 'chips', ...list.map(p => btn(plateText(p), () => { clearPhoto(); setEntry(p); found = null; lookup(); scrollTo({ top: 0 }); }, 'ghost'))),
-    btn('모두 지우기', () => { store.set('recent', ''); drawRecent(); }, 'ghost')))] : []);
+  if (!p) (front.value ? last4 : front).focus({ preventScroll: true });
 }
 
 // ---- Recognition files: downloaded once, then kept on the phone ----
@@ -417,22 +297,18 @@ const toBitmap = async file => {
 };
 const judge = p => {
   const read = { region: squash(p.region), num: squash(p.num), letter: squash(p.letter), last4: squash(p.last4) };
-  const whole = isWhole(read);
-  if (!whole && p.last4Sure === true) {
-    setEntry({ last4: read.last4 });
-    return lookup(true);
-  }
+  const whole = wholePlate(read.region + read.num + read.letter, read.last4);
   if (!whole || p.last4Sure !== true || p.frontSure !== true)
-    return toManual(whole ? '사진에서 번호를 확실하게 읽지 못했습니다. 사진과 비교해 주세요.'
-      : '사진에서 번호를 확실하게 읽지 못했습니다. 사진을 보고 번호 전체를 입력해 주세요.', read, p.doubt);
-  setEntry(read);
+    return toManual(whole ? '사진에서 번호를 확실하게 읽지 못했습니다. 사진과 비교해 틀린 글자가 있으면 위 칸에서 고쳐 주세요.'
+      : '사진에서 번호를 확실하게 읽지 못했습니다. 사진을 보고 번호 전체를 입력해 주세요.', read);
+  front.value = plateText(whole).slice(0, -5);
+  last4.value = whole.last4;
   return lookup(true);
 };
 const readPhoto = async file => {
   clearTimeout(timer);
   clearPhoto();
-  setEntry();
-  pending = null;
+  front.value = last4.value = '';
   found = null;
   const mine = ++turn;
   photoUrl = URL.createObjectURL(file);
@@ -639,7 +515,6 @@ function startDownload() {
 const turnShowsResult = () => last4.value.length === 4;
 
 function drawSetup(message) {
-  drawRecent();
   const api = store.get('api'), on = !!(api && store.get('token'));
   // Keeps what is being typed: the connection cards are only drawn again when they change.
   tools.hidden = !on;
@@ -649,16 +524,12 @@ function drawSetup(message) {
   const leave = el('button', '', '이 폰의 연결 끊기');
   leave.type = 'button';
   leave.onclick = () => {
-    if (leave.dataset.sure) { store.set('token', ''); store.set('name', ''); alerts = 0; reset(); setRecent(false); }
+    if (leave.dataset.sure) { store.set('token', ''); store.set('name', ''); alerts = 0; reset(); drawSetup(); }
     else { leave.dataset.sure = '1'; leave.textContent = '한 번 더 누르면 끊습니다. 다시 쓰려면 확인 코드가 필요합니다.'; }
   };
-  const keep = el('button', '', recentOn() ? '최근 확인 번호 저장 끄고 지우기' : '최근 확인 번호 저장 켜기');
-  keep.type = 'button';
-  keep.onclick = () => setRecent(!recentOn());
   foot.replaceChildren(...[on && store.get('name') ? el('p', '', `연결된 이름: ${store.get('name')}`) : null,
     el('p', '', '사진은 폰 밖으로 보내지 않습니다. 읽은 번호만 관리자의 비공개 명단에서 찾습니다.'),
-    on ? el('p', '', '조회 횟수와 시각은 관리자에게 보입니다. 어떤 번호를 찾았는지는 기록하지 않습니다.') : null,
-    on ? el('p', '', recentOn() ? '최근 확인 번호 10개를 이 폰에만 저장하고 있습니다. 이 폰을 쓰는 다른 사람에게도 보입니다.' : '최근 확인 번호는 저장하지 않습니다.') : null, on ? keep : null, on ? leave : null].filter(Boolean));
+    on ? el('p', '', '조회 횟수와 시각은 관리자에게 보입니다. 어떤 번호를 찾았는지는 기록하지 않습니다.') : null, on ? leave : null].filter(Boolean));
 }
 
 addEventListener('beforeinstallprompt', e => { e.preventDefault(); promptInstall = e; if (store.get('token')) drawSetup(); });
