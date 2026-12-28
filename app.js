@@ -5,6 +5,7 @@ const out = $('result'), front = $('front'), last4 = $('last4');
 let turn = 0;             // goes up with every new question, so late answers are dropped
 let found = null;         // answer being shown: { key, result, cars }
 let photoUrl = '';
+let taken = null;         // photo from this app's camera that has no answer yet
 let timer = 0;
 
 // ---- DOM helper: every value goes in as text, never as markup ----
@@ -85,12 +86,12 @@ const find = async p => {
   const same = d.cars.map(c => ({ unit: String(c.unit || ''), note: String(c.note || ''), ...parsePlate(c.plate) })).filter(c => c.last4 === p.last4);
   if (!p.num) {
     showAlerts(d.alerts);
-    return { result: same.length ? 'pick' : 'none', cars: same };
+    return { result: same.length ? 'pick' : 'none', cars: same, owner: 'alerts' in d };
   }
   const near = same.filter(c => c.num === p.num && c.letter === p.letter);
   const cars = near.filter(c => c.region === p.region);
   showAlerts(d.alerts);
-  return { result: cars.length ? 'match' : near.length && !p.region ? 'region' : 'none', cars, memos: Array.isArray(d.memos) ? d.memos : null };
+  return { result: cars.length ? 'match' : near.length && !p.region ? 'region' : 'none', cars, owner: 'alerts' in d, memos: Array.isArray(d.memos) ? d.memos : null };
 };
 
 // ---- Result screens ----
@@ -109,12 +110,13 @@ const showPick = (got, p, fromPhoto) => {
         found = { key: plateText(c), result: 'match', cars: [c] };
         showResult(found, c, fromPhoto);
       }))),
-    btn(many ? '모두 아니에요' : '아니에요, 다른 차예요', () => showResult({ result: 'none', cars: [], other: true }, p, fromPhoto), 'ghost'));
+    btn(many ? '모두 아니에요' : '아니에요, 다른 차예요', () => showResult({ result: 'none', cars: [], other: true, owner: got.owner }, p, fromPhoto), 'ghost'));
 };
 const showResult = (got, p, fromPhoto) => {
   if (got.result === 'full') return showFull(fromPhoto);
   if (got.result === 'pick') return showPick(got, p, fromPhoto);
-  const next = btn('다음 차 확인', reset, 'ghost');
+  const next = btn('다음 차 확인', reset, 'ghost'), photo = taken;
+  if (got.result !== 'region') taken = null;
   if (got.result === 'match') return show('yes', el('h2', '', '등록 차량입니다'),
     ...got.cars.flatMap(c => [c.unit && el('div', 'unit', c.unit + '호'), c.note && el('p', 'note', c.note)]), plate(plateText(p)), next);
   if (got.result === 'region') return show('ask', el('h2', '', '번호 전체를 넣어 주세요'), plate(plateText(p)),
@@ -123,7 +125,74 @@ const showResult = (got, p, fromPhoto) => {
   show('no', el('h2', '', '등록 명단에 없습니다'), fromPhoto ? shot() : null, plate(p.num ? plateText(p) : '···· ' + p.last4),
     el('p', '', got.other ? '뒤 4자리가 같은 등록 차량은 있지만 번호 전체가 다릅니다.' : fromPhoto ? '사진에서 읽은 번호입니다. 실제 번호판과 같은지 한 번 봐 주세요.' : '넣은 번호가 실제 번호판과 같은지 한 번 봐 주세요.'),
     fromPhoto ? btn('번호가 다르게 읽혔어요', () => toManual('사진과 비교해 위 칸에서 틀린 글자를 고쳐 주세요.', p)) : null,
+    photo && got.owner ? keepBox(photo) : null,
     got.memos && p.num ? memoBox(got, p) : null, next);
+};
+// Owner's phone only: the photo of an unregistered car goes to the phone's camera folder.
+// A web app may write there only after the user has chosen the folder once. The choice is kept in IndexedDB.
+const folderStore = async (mode, run) => {
+  const db = await new Promise((ok, no) => {
+    const r = indexedDB.open('photos', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('kv');
+    r.onsuccess = () => ok(r.result);
+    r.onerror = () => no(r.error);
+  });
+  try {
+    return await new Promise((ok, no) => {
+      const t = db.transaction('kv', mode), r = run(t.objectStore('kv'));
+      t.oncomplete = () => ok(r.result);
+      t.onerror = t.onabort = () => no(t.error);
+    });
+  } finally { db.close(); }
+};
+const photoName = () => {
+  const d = new Date(), n = (v, k = 2) => String(v).padStart(k, '0');
+  return `unregistered_${d.getFullYear()}${n(d.getMonth() + 1)}${n(d.getDate())}_${n(d.getHours())}${n(d.getMinutes())}${n(d.getSeconds())}.jpg`;
+};
+const writePhoto = async (dir, blob) => {
+  const w = await (await dir.getFileHandle(photoName(), { create: true })).createWritable();
+  await w.write(blob);
+  await w.close();
+};
+const downloadPhoto = blob => {
+  const a = el('a'), url = URL.createObjectURL(blob);
+  a.href = url;
+  a.download = photoName();
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+};
+const keepBox = blob => {
+  const box = el('div', 'keep'), say = (text, ...more) => box.replaceChildren(el('p', '', text), ...more.filter(Boolean));
+  const toDownloads = () => { downloadPhoto(blob); say('사진을 다운로드 폴더에 저장했습니다. 갤러리의 다운로드 앨범에서 볼 수 있습니다.',
+    self.showDirectoryPicker ? btn('다음부터 카메라 폴더에 저장', () => { store.set('photos', ''); say('다음 사진부터 카메라 폴더를 고를 수 있습니다.'); }, 'ghost') : null); };
+  const write = async dir => {
+    say('사진을 저장하는 중입니다.');
+    try {
+      await writePhoto(dir, blob);
+      say(`사진을 "${dir.name}" 폴더에 저장했습니다.`);
+    } catch { choose('사진을 저장하지 못했습니다. 폴더를 다시 골라 주세요.'); }
+  };
+  const choose = text => say(text, btn('카메라 폴더 고르기', async () => {
+    let dir;
+    try { dir = await showDirectoryPicker({ id: 'photos', mode: 'readwrite', startIn: 'pictures' }); }
+    catch (e) { return e?.name === 'AbortError' ? null : choose('폴더를 열지 못했습니다. 다시 고르거나 다운로드 폴더에 저장해 주세요.'); }
+    folderStore('readwrite', s => s.put(dir, 'dir')).catch(() => {});
+    store.set('photos', '');
+    write(dir);
+  }), btn('다운로드 폴더에 저장', () => { store.set('photos', 'downloads'); toDownloads(); }, 'ghost'));
+  (async () => {
+    if (!self.showDirectoryPicker || store.get('photos') === 'downloads') return toDownloads();
+    say('사진을 저장하는 중입니다.');
+    let dir = null, state = '';
+    try { dir = await folderStore('readonly', s => s.get('dir')); state = dir && await dir.queryPermission({ mode: 'readwrite' }); } catch { dir = null; }
+    if (!dir) return choose('이 사진을 갤러리에 저장하려면 카메라 폴더를 한 번만 골라 주세요. 보통 DCIM 안의 Camera입니다. 다음부터는 자동으로 저장합니다.');
+    if (state === 'granted') return write(dir);
+    say('사진을 저장하려면 폴더 사용을 다시 허용해 주세요.', btn('허용하고 저장', async () => {
+      const ok = await dir.requestPermission({ mode: 'readwrite' }).catch(() => '');
+      ok === 'granted' ? write(dir) : choose('폴더 사용이 허용되지 않았습니다. 폴더를 다시 골라 주세요.');
+    }));
+  })();
+  return box;
 };
 // Owner's phone only: notes about this unregistered car, kept in the private sheet.
 const memoBox = (got, p) => {
@@ -216,6 +285,7 @@ for (const i of [front, last4]) i.addEventListener('keydown', e => { if (e.key =
 function clearPhoto() {
   if (photoUrl) URL.revokeObjectURL(photoUrl);
   photoUrl = '';
+  taken = null;
 }
 function reset() {
   stopPhoto();
@@ -373,13 +443,14 @@ const judge = p => {
   last4.value = whole.last4;
   return lookup(true);
 };
-const readPhoto = async file => {
+const readPhoto = async (file, fromCamera = false) => {
   clearTimeout(timer);
   clearPhoto();
   front.value = last4.value = '';
   found = null;
   const mine = ++turn;
   photoUrl = URL.createObjectURL(file);
+  taken = fromCamera ? file : null; // album photos are already in the gallery
   show('ask', el('h2', '', '번호판을 읽는 중입니다'), shot(), el('p', '', '사진은 이 폰 안에서만 읽습니다. 앱을 켜고 처음 읽을 때는 조금 더 걸립니다.'),
     btn('기다리지 않고 직접 입력', () => toManual('사진을 보고 번호 전체를 입력해 주세요.')));
   let bitmap;
@@ -476,7 +547,7 @@ snap.onclick = () => {
   c.height = Math.round(h);
   c.getContext('2d').drawImage(live, (W - w) / 2, (H - h) / 2, w, h, 0, 0, c.width, c.height);
   stopCamera();
-  c.toBlob(b => b ? readPhoto(b) : toManual(BAD_PHOTO), 'image/jpeg', .92);
+  c.toBlob(b => b ? readPhoto(b, true) : toManual(BAD_PHOTO), 'image/jpeg', .92);
 };
 
 // ---- Setup: connection, install, recognition files ----
