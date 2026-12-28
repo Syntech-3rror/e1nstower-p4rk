@@ -68,7 +68,7 @@ const askSheet = async body => {
 // Registered means that the whole plate is the same. The last 4 digits alone only give plates to compare.
 // Units and notes come to the owner's phone only.
 const find = async p => {
-  const ask = () => askSheet({ action: 'find', token: store.get('token'), last4: p.last4, front: { region: p.region, num: p.num, letter: p.letter } });
+  const ask = () => askSheet({ action: 'find', visit: 1, token: store.get('token'), last4: p.last4, front: { region: p.region, num: p.num, letter: p.letter } });
   const began = Date.now();
   let d = await ask();
   // Google sometimes answers with an error page once: ask again, unless it was a timeout.
@@ -81,9 +81,9 @@ const find = async p => {
   if (!Array.isArray(d.cars)) {
     if (!d.result) throw 'server';
     if (!p.num) return { result: 'full', cars: [] };
-    return { result: ['match', 'region'].includes(d.result) ? d.result : 'none', cars: [] };
+    return { result: ['match', 'visitor', 'region'].includes(d.result) ? d.result : 'none', cars: [] };
   }
-  const same = d.cars.map(c => ({ unit: String(c.unit || ''), note: String(c.note || ''), ...parsePlate(c.plate) })).filter(c => c.last4 === p.last4);
+  const same = d.cars.map(c => ({ unit: String(c.unit || ''), note: String(c.note || ''), visitor: c.visitor === true, until: String(c.until || ''), times: Number(c.times) || 0, ...parsePlate(c.plate) })).filter(c => c.last4 === p.last4);
   if (!p.num) {
     showAlerts(d.alerts);
     return { result: same.length ? 'pick' : 'none', cars: same };
@@ -91,7 +91,7 @@ const find = async p => {
   const near = same.filter(c => c.num === p.num && c.letter === p.letter);
   const cars = near.filter(c => c.region === p.region);
   showAlerts(d.alerts);
-  return { result: cars.length ? 'match' : near.length && !p.region ? 'region' : 'none', cars, memos: Array.isArray(d.memos) ? d.memos : null };
+  return { result: cars.length ? cars[0].visitor ? 'visitor' : 'match' : near.length && !p.region ? 'region' : 'none', cars, memos: Array.isArray(d.memos) ? d.memos : null };
 };
 
 // ---- Result screens ----
@@ -104,10 +104,10 @@ const showPick = (got, p, fromPhoto) => {
   const many = got.cars.length > 1;
   show('ask', el('h2', '', many ? `뒤 4자리가 같은 차가 ${got.cars.length}대입니다` : '이 번호가 맞나요?'), fromPhoto ? shot() : null,
     el('p', '', '실제 번호판과 전체 번호가 같은지 봐 주세요.'),
-    ...got.cars.map(c => el('div', 'cand', el('div', 'row', plate(plateText(c)), c.unit && el('strong', '', c.unit + '호')), c.note && el('p', 'note', c.note),
+    ...got.cars.map(c => el('div', 'cand', el('div', 'row', plate(plateText(c)), c.unit && el('strong', '', c.unit + '호')), c.visitor ? el('p', 'note', '방문차량') : null, c.note && el('p', 'note', c.note),
       btn('맞아요', () => {
         front.value = plateText(c).slice(0, -5);
-        found = { key: plateText(c), result: 'match', cars: [c] };
+        found = { key: plateText(c), result: c.visitor ? 'visitor' : 'match', cars: [c] };
         showResult(found, c, fromPhoto);
       }))),
     btn(many ? '모두 아니에요' : '아니에요, 다른 차예요', () => showResult({ result: 'none', cars: [], other: true }, p, fromPhoto), 'ghost'));
@@ -117,17 +117,63 @@ const showResult = (got, p, fromPhoto) => {
   if (got.result === 'pick') return showPick(got, p, fromPhoto);
   const next = btn('다음 차 확인', reset, 'ghost'), photo = taken;
   if (got.result !== 'region') taken = null;
-  if (got.result === 'match') return show('yes', el('h2', '', '등록 차량입니다'),
+  if (got.result === 'match') return show('yes', el('h2', '', '입주민 차량입니다'),
     ...got.cars.flatMap(c => [c.unit && el('div', 'unit', c.unit + '호'), c.note && el('p', 'note', c.note)]), plate(plateText(p)), next);
+  if (got.result === 'visitor') return show('visit', el('h2', '', '방문차량입니다'), plate(plateText(p)),
+    ...got.cars.map(c => c.until && el('p', 'note', `${c.unit}호 방문, ${untilText(c.until)}까지${c.times > 1 ? `. 최근 90일 동안 ${c.times}번 등록` : ''}`)), next);
   if (got.result === 'region') return show('ask', el('h2', '', '번호 전체를 넣어 주세요'), plate(plateText(p)),
     el('p', '', '번호판 앞에 서울, 경기 같은 지역 이름이 있으면 앞자리 칸에 함께 넣어 주세요. 예: 서울 12가'),
     btn('지역 이름 넣기', () => { front.focus(); front.setSelectionRange(0, 0); }), next);
   show('no', el('h2', '', '등록 명단에 없습니다'), fromPhoto ? shot() : null, plate(p.num ? plateText(p) : '···· ' + p.last4),
     el('p', '', got.other ? '뒤 4자리가 같은 등록 차량은 있지만 번호 전체가 다릅니다.' : fromPhoto ? '사진에서 읽은 번호입니다. 실제 번호판과 같은지 한 번 봐 주세요.' : '넣은 번호가 실제 번호판과 같은지 한 번 봐 주세요.'),
     fromPhoto ? btn('번호가 다르게 읽혔어요', () => toManual('사진과 비교해 위 칸에서 틀린 글자를 고쳐 주세요.', p)) : null,
+    p.num ? btn('방문차량으로 등록', () => showVisit(plateText(p))) : null,
     photo ? keepBox(photo) : null,
     got.memos && p.num ? memoBox(got, p) : null, next);
 };
+// ---- Visiting cars: any connected phone can register one for 24 hours ----
+const untilText = s => s.replace(/^\d+-0?(\d+)-0?(\d+) /, '$1월 $2일 ');
+const VISIT_PROBLEMS = {
+  listed: '이미 등록된 입주민 차량입니다. 방문차량으로 등록하지 않아도 됩니다.',
+  visit_limit: '이 폰에서 오늘 등록할 수 있는 방문차량 수를 넘었습니다. 관리자에게 알려 주세요.',
+  visit_tab: '시트의 "방문차량" 탭 첫 줄이 바뀌어 등록하지 못했습니다. 관리자에게 알려 주세요.',
+  bad_request: '등록하지 못했습니다. 관리자에게 알려 주세요.'
+};
+const showVisit = (typed = '') => {
+  clearTimeout(timer);
+  turn++;
+  const field = (label, value, more) => {
+    const i = el('input');
+    Object.assign(i, { type: 'text', autocomplete: 'off', value, ...more });
+    return [i, el('label', 'text', label, i)];
+  };
+  const [car, carBox] = field('차량번호 전체', typed, { maxLength: 16, placeholder: '123가 4567' });
+  const [unit, unitBox] = field('방문하는 호수', store.get('unit'), { maxLength: 5, inputMode: 'numeric', placeholder: '000' });
+  const err = el('p', 'err');
+  err.setAttribute('role', 'alert');
+  const add = btn('24시간 등록하기', async () => {
+    const p = wholePlate(car.value, ''), home = squash(unit.value).replace(/호$/, '');
+    err.textContent = !p ? '차량번호를 전부 넣어 주세요. 예: 123가 4567' : !/^\d{3,4}$/.test(home) ? '호수를 숫자로 넣어 주세요.' : '';
+    if (err.textContent) return (p ? unit : car).focus();
+    const mine = turn;
+    add.disabled = true;
+    add.textContent = '등록하는 중입니다';
+    const d = await askSheet({ action: 'visit', token: store.get('token'), last4: p.last4, front: { region: p.region, num: p.num, letter: p.letter }, unit: home });
+    if (mine !== turn) return;
+    if (d.until) {
+      store.set('unit', home);
+      found = null;
+      return show('visit', el('h2', '', '방문차량으로 등록했습니다'), plate(plateText(p)), el('p', 'note', `${home}호 방문, ${untilText(String(d.until))}까지`), btn('다음 차 확인', reset, 'ghost'));
+    }
+    if (d.error === 'auth') return showProblem('auth');
+    add.disabled = false;
+    add.textContent = '24시간 등록하기';
+    err.textContent = VISIT_PROBLEMS[d.error] || (d.error !== 'network' && PROBLEMS[d.error]) || '등록됐는지 확인하지 못했습니다. 인터넷 연결을 확인하고 다시 눌러 주세요. 다시 눌러도 한 번만 등록됩니다.';
+  });
+  show('visit', el('h2', '', '방문차량 등록'), carBox, unitBox, err, add, btn('취소', reset, 'ghost'));
+  (typed ? unit : car).focus({ preventScroll: true });
+};
+$('visit')?.addEventListener('click', () => showVisit());
 // The photo of an unregistered car goes to the phone's camera folder.
 // A web app may write there only after the user has chosen the folder once. The choice is kept in IndexedDB.
 const folderStore = async (mode, run) => {

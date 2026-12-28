@@ -32,6 +32,7 @@ h1{font-size:32px}
 .entry input::placeholder{color:#a5afbb;opacity:1}
 .hint{margin-top:8px;font-size:15px}
 .card.yes{background:var(--yes);color:#fff}.card.no{background:var(--no);color:#fff}.card.ask{background:var(--ask);color:#101820}
+.card.visit{background:light-dark(#5b3da8,#4a3190);color:#fff}.visit .text input{background:#fff;color:#101820}.visit .err{font-weight:600}.visit .err:empty{display:none}
 .card .in{display:grid;gap:14px}
 h2{font-size:32px}
 .unit{font-size:88px;line-height:.95}
