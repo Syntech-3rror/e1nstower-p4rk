@@ -195,14 +195,25 @@ const OCR_FILES = [ // sizes after decompression, for the progress bar and a com
 ];
 const OCR_TOTAL = OCR_FILES.reduce((n, f) => n + f[2], 0);
 const MB = n => Math.round(n / 1e6) + 'MB';
-let ocrSaved = false;
-const checkSaved = async () => {
+let ocrSaved = null; // null until the phone has been checked, so nothing asks for a download too early
+let missing = OCR_TOTAL;
+// Looks for the files that are already on the phone. App updates never remove them.
+const checkSaved = async (tries = 3) => {
   try {
-    const c = await caches.open(OCR_CACHE);
-    ocrSaved = (await Promise.all(OCR_FILES.map(f => c.match(f[1])))).every(Boolean);
+    const c = await caches.open(OCR_CACHE), has = await Promise.all(OCR_FILES.map(f => c.match(f[1])));
+    missing = OCR_FILES.reduce((n, f, i) => n + (has[i] ? 0 : f[2]), 0);
+    ocrSaved = !missing;
+    if (ocrSaved) store.set('ocr', OCR_CACHE);
     for (const k of await caches.keys()) if (k.startsWith('ocr-') && k !== OCR_CACHE) caches.delete(k);
-  } catch { ocrSaved = false; }
+  } catch {
+    if (ocrSaved !== null) return;
+    if (tries < 2) { ocrSaved = false; return; }
+    await new Promise(ok => setTimeout(ok, 300));
+    return checkSaved(tries - 1);
+  }
 };
+// Asks the browser not to clear the files when the phone runs low on space.
+const keepFiles = () => navigator.storage?.persist?.().catch(() => {});
 let downloading = null;
 const download = () => downloading ??= (async () => {
   const c = await caches.open(OCR_CACHE);
@@ -224,7 +235,9 @@ const download = () => downloading ??= (async () => {
     }
     done += size;
   }
-  navigator.storage?.persist?.().catch(() => {});
+  keepFiles();
+  store.set('ocr', OCR_CACHE);
+  missing = 0;
   ocrSaved = true;
 })().finally(() => { downloading = null; });
 
@@ -288,18 +301,25 @@ const readPhoto = async file => {
       ...plates.map(p => btn(`${p.region} ${p.num}${p.letter} ${p.last4}`.trim(), () => judge(p))),
       btn('직접 입력', () => toManual('사진을 보고 번호 전체를 입력해 주세요.'), 'ghost'));
   } catch {
-    if (mine === turn) toManual('사진을 읽는 중 문제가 생겼습니다. 다시 찍거나 번호 전체를 입력해 주세요.');
+    if (mine !== turn) return;
+    ocrSaved = null;
+    if (!await needFiles() && mine === turn) toManual('사진을 읽는 중 문제가 생겼습니다. 다시 찍거나 번호 전체를 입력해 주세요.');
   }
 };
 // Both photo buttons need the recognition files first.
-const needFiles = () => {
+const needFiles = async () => {
+  if (!ocrSaved) { await checkSaved(); drawSetup(); }
   if (ocrSaved) return false;
   show('ask', el('h2', '', '인식 파일을 먼저 받아 주세요'),
-    el('p', '', `사진은 폰 안에서 읽기 때문에 처음 한 번 ${MB(OCR_TOTAL)}를 받아야 합니다. 그동안 번호를 직접 넣어 찾을 수 있습니다.`),
+    el('p', '', `${lostFiles() || '사진은 폰 안에서 읽기 때문에 처음 한 번 인식 파일을 받아야 합니다.'} 받을 양은 ${MB(missing)}입니다. 그동안 번호를 직접 넣어 찾을 수 있습니다.`),
     btn(downloading ? '받는 중입니다' : '지금 받기', startDownload));
   return true;
 };
-$('file-album').addEventListener('click', e => { if (needFiles()) e.preventDefault(); });
+$('file-album').addEventListener('click', async e => {
+  if (ocrSaved) return;
+  e.preventDefault();
+  if (!await needFiles()) $('file-album').click();
+});
 const onFile = e => {
   const f = e.target.files[0];
   e.target.value = ''; // lets the same photo be picked again
@@ -325,7 +345,7 @@ const showNoCamera = name => {
       : '카메라 권한이 꺼져 있습니다. 앱 아이콘을 길게 눌러 앱 정보에서 카메라를 허용하거나, 브라우저 설정에서 이 주소의 카메라를 허용해 주세요. 그동안 앨범 사진이나 번호 입력으로 찾을 수 있습니다.'));
 };
 const openCamera = async () => {
-  if (needFiles()) return;
+  if (await needFiles()) return;
   stopPhoto();
   clearTimeout(timer);
   stopCamera();
@@ -443,8 +463,10 @@ const installCard = () => {
     : ['크롬 오른쪽 위 점 세 개 메뉴를 누릅니다.', '"홈 화면에 추가"를 누릅니다.', '"설치"를 누릅니다. "바로가기 만들기"는 고르지 마세요.'];
   return section('폰에 앱으로 설치', el('ol', '', ...steps.map(s => el('li', '', s))));
 };
+// Set when the files were complete before: the phone or browser removed them, not an update.
+const lostFiles = () => store.get('ocr') === OCR_CACHE ? '전에 받은 인식 파일이 폰에서 지워져 다시 받아야 합니다. 저장 공간이 부족하거나 브라우저 데이터를 지우면 생길 수 있습니다.' : '';
 const filesCard = () => {
-  if (ocrSaved) return null;
+  if (ocrSaved !== false) return null;
   if (downloading) {
     const bar = el('progress');
     Object.assign(bar, { id: 'ocr-bar', max: OCR_TOTAL, value: 0 });
@@ -453,7 +475,7 @@ const filesCard = () => {
     text.id = 'ocr-text';
     return section('사진 인식 파일을 받는 중입니다', bar, text, el('p', '', '화면을 켜 둔 채 기다려 주세요. 번호를 직접 넣어 찾는 것은 지금도 됩니다.'));
   }
-  return section('사진 인식 준비', el('p', '', `번호판 사진을 폰 안에서 읽기 위해 처음 한 번 ${MB(OCR_TOTAL)}를 받습니다. 와이파이에서 받는 것을 권합니다.`),
+  return section('사진 인식 준비', el('p', '', `${lostFiles() || '번호판 사진을 폰 안에서 읽기 위해 처음 한 번 받습니다.'} 받을 양은 ${MB(missing)}입니다. 와이파이에서 받는 것을 권합니다.`),
     downloadFailed ? el('p', 'err', '끝까지 받지 못했습니다. 인터넷 연결과 저장 공간을 확인하고 다시 눌러 주세요.') : null, btn('인식 파일 받기', startDownload, 'main'));
 };
 let downloadFailed = false;
@@ -461,7 +483,7 @@ function startDownload() {
   if (!downloading) {
     downloadFailed = false;
     if (!turnShowsResult()) out.replaceChildren();
-    download().catch(() => { downloadFailed = true; }).finally(() => drawSetup());
+    download().catch(() => { downloadFailed = true; return checkSaved(); }).finally(() => drawSetup());
   }
   drawSetup();
   $('ocr-bar')?.scrollIntoView({ block: 'center' });
@@ -497,6 +519,9 @@ const fromHash = () => {
 addEventListener('hashchange', fromHash);
 fromHash();
 drawSetup();
-checkSaved().then(() => { if (ocrSaved && store.get('token')) drawSetup(); });
+checkSaved().then(() => {
+  if (store.get('token')) drawSetup();
+  if (ocrSaved && installed()) keepFiles();
+});
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 }
