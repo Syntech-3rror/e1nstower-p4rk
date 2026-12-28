@@ -120,7 +120,7 @@ const showResult = (got, p, fromPhoto) => {
   if (got.result === 'match') return show('yes', el('h2', '', '입주민 차량입니다'),
     ...got.cars.flatMap(c => [c.unit && el('div', 'unit', c.unit + '호'), c.note && el('p', 'note', c.note)]), plate(plateText(p)), next);
   if (got.result === 'visitor') return show('visit', el('h2', '', '방문차량입니다'), plate(plateText(p)),
-    ...got.cars.map(c => c.until && el('p', 'note', `${c.unit}호 방문, ${untilText(c.until)}까지${c.times > 1 ? `. 최근 90일 동안 ${c.times}번 등록` : ''}`)), next);
+    ...got.cars.map(c => c.until && el('p', 'note', `${c.unit}호 방문, ${untilText(c.until)}까지${c.times > 1 ? `. 최근 1년 동안 ${c.times}번 등록` : ''}`)), next);
   if (got.result === 'region') return show('ask', el('h2', '', '번호 전체를 넣어 주세요'), plate(plateText(p)),
     el('p', '', '번호판 앞에 서울, 경기 같은 지역 이름이 있으면 앞자리 칸에 함께 넣어 주세요. 예: 서울 12가'),
     btn('지역 이름 넣기', () => { front.focus(); front.setSelectionRange(0, 0); }), next);
