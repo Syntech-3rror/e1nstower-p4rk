@@ -13,7 +13,7 @@
  * the permission for spreadsheets in general, but only the one saved by setup() is opened.
  */
 
-var VERSION = '10';
+var VERSION = '11';
 var APP_URL = 'https://syntech-3rror.github.io/e1nstower-p4rk/';
 var TZ = 'Asia/Seoul';
 var LIST = '명단', PHONES = '연결된 폰', LOG = '사용 기록', ALERTS = '알림', VISITORS = '미확인 차량', VISITS = '방문차량';
@@ -35,7 +35,8 @@ var LIMIT = {
   warnDay: 60,
   visitHours: 24,      // how long a visiting car stays valid
   visits: 10,          // visiting cars registered in a day, per phone
-  keepDays: 90
+  keepDays: 90,
+  visitKeepDays: 365   // registered visiting cars
 };
 
 var FUNCTIONS = [
@@ -292,7 +293,7 @@ function visit_(req) {
   if (rows.filter(function (r) { return r.from === phone.id && r.at.slice(0, 10) === stamp_('yyyy-MM-dd'); }).length >= LIMIT.visits) return { error: 'visit_limit' };
   var sheet = tab_(VISITS, VISIT_HEAD), until = time(LIMIT.visitHours * 36e5);
   add_(sheet, [time(0), (car.region ? car.region + ' ' : '') + car.num + car.letter + ' ' + car.last4, unit, phone.id, until]);
-  prune_(sheet);
+  prune_(sheet, LIMIT.visitKeepDays);
   return { until: until };
 }
 // Every row that can be read. null: the columns are not the expected ones.
@@ -406,8 +407,8 @@ function add_(sheet, row) {
   if (at > sheet.getMaxRows()) sheet.insertRowsAfter(sheet.getMaxRows(), 100);
   sheet.getRange(at, 1, 1, row.length).setNumberFormat('@').setValues([row]);
 }
-function prune_(sheet) {
-  var limit = Utilities.formatDate(new Date(Date.now() - LIMIT.keepDays * 864e5), TZ, 'yyyy-MM-dd');
+function prune_(sheet, days) {
+  var limit = Utilities.formatDate(new Date(Date.now() - (days || LIMIT.keepDays) * 864e5), TZ, 'yyyy-MM-dd');
   var rows = sheet.getDataRange().getDisplayValues(), n = 0;
   while (n + 1 < rows.length && rows[n + 1][0].slice(0, 10) < limit) n++;
   if (n) sheet.deleteRows(2, n);
