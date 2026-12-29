@@ -85,12 +85,12 @@ const find = async p => {
   }
   const same = d.cars.map(c => ({ unit: String(c.unit || ''), note: String(c.note || ''), visitor: c.visitor === true, until: String(c.until || ''), times: Number(c.times) || 0, ...parsePlate(c.plate) })).filter(c => c.last4 === p.last4);
   if (!p.num) {
-    showAlerts(d.alerts, d.alertList);
+    showAlerts(d.alerts, d.alertList, d.requests);
     return { result: same.length ? 'pick' : 'none', cars: same };
   }
   const near = same.filter(c => c.num === p.num && c.letter === p.letter);
   const cars = near.filter(c => c.region === p.region);
-  showAlerts(d.alerts, d.alertList);
+  showAlerts(d.alerts, d.alertList, d.requests);
   return { result: cars.length ? cars[0].visitor ? 'visitor' : 'match' : near.length && !p.region ? 'region' : 'none', cars, memos: Array.isArray(d.memos) ? d.memos : null };
 };
 
@@ -621,11 +621,13 @@ const LOGIN = {
   too_many_phones: '연결할 수 있는 폰 수를 넘었습니다. 관리자에게 알려 주세요.',
   no_code: '아직 확인 코드가 정해지지 않았습니다. 관리자에게 알려 주세요.'
 };
-let promptInstall = null, alerts = 0, alertList = null;
+let promptInstall = null, alerts = 0, alertList = null, requests = [];
 
-function showAlerts(n, list) {
+function showAlerts(n, list, asked = requests) {
   const next = Array.isArray(list) ? list : null;
-  if ((n | 0) === alerts && JSON.stringify(next) === JSON.stringify(alertList)) return;
+  store.set('owner', next ? '1' : ''); // only the owner's phone gets a list
+  if ((n | 0) === alerts && JSON.stringify([next, asked]) === JSON.stringify([alertList, requests])) return;
+  requests = asked;
   alerts = n | 0;
   alertList = next;
   drawSetup();
@@ -651,16 +653,50 @@ const alertsCard = () => {
   }), err);
 };
 
+// Owner's phone only: cars that residents asked for in KakaoTalk. Approved ones go on the list.
+const requestsCard = () => {
+  if (!requests.length) return null;
+  const err = el('p', 'err');
+  err.setAttribute('role', 'alert');
+  return section(`입주민 차량 신청이 ${requests.length}건 있습니다`, ...requests.map(r => {
+    const decide = async ok => {
+      yes.disabled = no.disabled = true;
+      err.textContent = '';
+      const d = await askSheet({ action: 'decide', token: store.get('token'), request: r, ok });
+      if (Array.isArray(d.requests)) { requests = d.requests; found = null; return drawSetup(); }
+      yes.disabled = no.disabled = false;
+      err.textContent = '처리됐는지 확인하지 못했습니다. 인터넷 연결을 확인하고 다시 눌러 주세요.';
+    };
+    const yes = btn('승인', () => decide(true), 'main'), no = btn('거절', () => decide(false), 'ghost');
+    return el('div', 'request', el('div', 'row', plate(r.plate), el('strong', '', r.unit + '호')), el('p', '', `${untilText(r.at)} · ${r.from}`), el('div', 'two', no, yes));
+  }), err);
+};
+// Asked once when the app opens. A resident's phone never asks.
+const loadRequests = async () => {
+  if (!store.get('owner') || !store.get('token')) return;
+  const d = await askSheet({ action: 'requests', token: store.get('token') });
+  if (!Array.isArray(d.requests) || JSON.stringify(d.requests) === JSON.stringify(requests)) return;
+  requests = d.requests;
+  drawSetup();
+};
+
+const appLink = () => location.origin + location.pathname + (store.get('api') ? '#' + store.get('api') : '');
+const outside = () => 'kakaotalk://web/openExternal?url=' + encodeURIComponent(appLink());
+// Browsers may refuse this unless a button was just tapped.
+let copied = false;
+const copyLink = async () => {
+  try { await navigator.clipboard.writeText(appLink()); copied = true; } catch {}
+  return copied;
+};
 const inAppCard = () => {
   // Chat apps open links in their own browser, where installing is not possible.
   if (!/KAKAOTALK|NAVER\(|Instagram|FBAN|FBAV|Line\//i.test(ua)) return null;
-  const link = location.origin + location.pathname + (store.get('api') ? '#' + store.get('api') : '');
   const go = el('a', 'btn main', isIOS ? '사파리로 열기' : '크롬으로 열기');
-  go.href = 'kakaotalk://web/openExternal?url=' + encodeURIComponent(link);
-  const copy = btn('연결 링크 복사', async () => {
-    try { await navigator.clipboard.writeText(link); copy.textContent = '복사했습니다'; } catch { copy.textContent = '복사하지 못했습니다'; }
-  }, 'ghost');
+  go.href = outside();
+  go.onclick = () => { copyLink(); }; // in case the browser does not open
+  const copy = btn('연결 링크 복사', async () => { copy.textContent = await copyLink() ? '복사했습니다' : '복사하지 못했습니다'; }, 'ghost');
   return section('먼저 브라우저로 열어 주세요', el('p', '', `지금 화면에서는 앱을 설치할 수 없습니다. ${isIOS ? '사파리' : '크롬'}에서 이 링크를 열어 주세요.`),
+    copied ? el('p', '', '링크를 복사해 두었습니다. 브라우저 주소창에 붙여 넣어도 됩니다.') : null,
     /KAKAOTALK/i.test(ua) ? go : null, copy);
 };
 const linkCard = message => {
@@ -764,12 +800,12 @@ function drawSetup(message) {
   // Keeps what is being typed: the connection cards are only drawn again when they change.
   tools.hidden = !on;
   const cards = !api ? [inAppCard(), linkCard(message)] : !on ? [inAppCard(), codeCard(message)]
-    : [homeCard(), alertsCard(), filesCard(), inAppCard() || installCard()];
+    : [homeCard(), requestsCard(), alertsCard(), filesCard(), inAppCard() || installCard()];
   setup.replaceChildren(...cards.filter(Boolean));
   const leave = el('button', '', '이 폰의 연결 끊기');
   leave.type = 'button';
   leave.onclick = () => {
-    if (leave.dataset.sure) { store.set('token', ''); store.set('name', ''); alerts = 0; reset(); drawSetup(); }
+    if (leave.dataset.sure) { store.set('token', ''); store.set('name', ''); store.set('owner', ''); alerts = 0; requests = []; reset(); drawSetup(); }
     else { leave.dataset.sure = '1'; leave.textContent = '한 번 더 누르면 끊습니다. 다시 쓰려면 확인 코드가 필요합니다.'; }
   };
   foot.replaceChildren(...[on && store.get('name') ? el('p', '', `연결된 이름: ${store.get('home') ? store.get('home') + '호' : store.get('name')}`) : null,
@@ -788,6 +824,15 @@ const fromHash = () => {
 addEventListener('hashchange', fromHash);
 fromHash();
 drawSetup();
+loadRequests();
+// A link tapped in KakaoTalk goes on to the phone's own browser, once. The card with the button stays for phones where that fails.
+if (/KAKAOTALK/i.test(ua) && store.get('api') && !store.get('token') && !sessionStorage.sent) {
+  sessionStorage.sent = '1';
+  addEventListener('load', () => setTimeout(async () => {
+    if (await Promise.race([copyLink(), new Promise(ok => setTimeout(ok, 500, false))])) drawSetup();
+    location.href = outside();
+  }, 100)); // before that it would stop the page from loading
+}
 checkSaved().then(() => {
   if (store.get('token')) drawSetup();
   if (ocrSaved && installed()) keepFiles();

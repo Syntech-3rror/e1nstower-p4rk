@@ -52,6 +52,7 @@ h2{font-size:32px}
 .setup:first-child{border-top:0}
 .setup .in{display:grid;gap:12px}
 .setup h2{font-size:25px}
+body:has(#tools:not([hidden])) .request{display:grid;gap:8px;padding:12px 0;border-top:1px solid var(--line)}.request .row{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px}.request strong{font-size:24px}.request .two{display:grid;grid-template-columns:1fr 2fr;gap:10px}
 /* Main screen: closer together, with room below the last one. */
 body:has(#tools:not([hidden])) .setup .in{gap:6px;padding-block:14px}body:has(#tools:not([hidden])) .setup:last-child .in{padding-bottom:36px}
 .alert{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 0;border-top:1px solid var(--line)}.alert .btn{flex:none;width:48px;min-height:48px;padding:0}.setup .err:empty{display:none}
