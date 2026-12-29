@@ -774,7 +774,7 @@ function drawSetup(message) {
   };
   foot.replaceChildren(...[on && store.get('name') ? el('p', '', `연결된 이름: ${store.get('home') ? store.get('home') + '호' : store.get('name')}`) : null,
     el('p', '', '사진은 폰 밖으로 보내지 않습니다. 읽은 번호만 관리자의 비공개 명단에서 찾습니다.'),
-    on ? el('p', '', '조회 횟수와 시각은 명단 유출과 무단 사용 방지를 위해 관리자에게 보입니다. 어떤 번호를 찾았는지는 기록하지 않습니다.') : null, on ? leave : null].filter(Boolean));
+    on ? el('p', '', '조회 횟수와 시각은 무단 사용 방지를 위해 관리자에게 보입니다. 어떤 번호를 찾았는지는 기록하지 않습니다.') : null, on ? leave : null].filter(Boolean));
 }
 
 addEventListener('beforeinstallprompt', e => { e.preventDefault(); promptInstall = e; if (store.get('token')) drawSetup(); });
