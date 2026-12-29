@@ -166,7 +166,7 @@ const showVisit = (typed = '') => {
     if (d.until) {
       store.set('unit', home);
       found = null;
-      return show('visit page', el('h2', '', '방문차량으로 등록했습니다'), plate(plateText(p)), el('p', 'note', `${home}호 방문, ${untilText(String(d.until))}까지`), btn('다음 차 확인', leaveVisit, 'ghost'));
+      return show('visit page', el('h2', '', '방문차량으로 등록했습니다'), plate(plateText(p)), el('p', 'note', `${home}호 방문, ${untilText(String(d.until))}까지`), btn('홈 화면으로 이동', leaveVisit, 'ghost'));
     }
     if (d.error === 'auth') return showProblem('auth');
     add.disabled = false;
