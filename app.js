@@ -772,7 +772,7 @@ function drawSetup(message) {
     if (leave.dataset.sure) { store.set('token', ''); store.set('name', ''); alerts = 0; reset(); drawSetup(); }
     else { leave.dataset.sure = '1'; leave.textContent = '한 번 더 누르면 끊습니다. 다시 쓰려면 확인 코드가 필요합니다.'; }
   };
-  foot.replaceChildren(...[on && store.get('name') ? el('p', '', `연결된 이름: ${store.get('name')}`) : null,
+  foot.replaceChildren(...[on && store.get('name') ? el('p', '', `연결된 이름: ${store.get('home') ? store.get('home') + '호' : store.get('name')}`) : null,
     el('p', '', '사진은 폰 밖으로 보내지 않습니다. 읽은 번호만 관리자의 비공개 명단에서 찾습니다.'),
     on ? el('p', '', '조회 횟수와 시각은 관리자에게 보입니다. 어떤 번호를 찾았는지는 기록하지 않습니다.') : null, on ? leave : null].filter(Boolean));
 }
