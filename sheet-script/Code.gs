@@ -13,7 +13,7 @@
  * the permission for spreadsheets in general, but only the one saved by setup() is opened.
  */
 
-var VERSION = '12';
+var VERSION = '13';
 var APP_URL = 'https://syntech-3rror.github.io/e1nstower-p4rk/';
 var TZ = 'Asia/Seoul';
 var LIST = '명단', PHONES = '연결된 폰', LOG = '사용 기록', ALERTS = '알림', VISITORS = '미확인 차량', VISITS = '방문차량';
@@ -28,10 +28,10 @@ var LIMIT = {
   codeFailsDay: 20,    // wrong codes in a day, which stop new connections until midnight
   phones: 100,         // connected phones
   burst: 40,           // lookups in 10 minutes, per phone
-  day: 150,            // lookups in a day, per phone
+  day: 300,            // lookups in a day, per phone
   allDay: 600,         // lookups in a day, all phones together
   warnBurst: 15,       // lookups in 10 minutes that raise an alert
-  warnMisses: 10,      // unlisted lookups in a row that raise an alert
+  warnMisses: 20,      // unlisted lookups in a row that raise an alert
   warnDay: 60,
   visitHours: 24,      // how long a visiting car stays valid
   visits: 10,          // visiting cars registered in a day, per phone
