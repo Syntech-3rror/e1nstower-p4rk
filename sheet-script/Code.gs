@@ -13,11 +13,11 @@
  * the permission for spreadsheets in general, but only the one saved by setup() is opened.
  */
 
-var VERSION = '11';
+var VERSION = '12';
 var APP_URL = 'https://syntech-3rror.github.io/e1nstower-p4rk/';
 var TZ = 'Asia/Seoul';
 var LIST = '명단', PHONES = '연결된 폰', LOG = '사용 기록', ALERTS = '알림', VISITORS = '미확인 차량', VISITS = '방문차량';
-var PHONE_HEAD = ['폰', '기기', '상태', '관리자', '연결한 때', '마지막 사용', '메모'];
+var PHONE_HEAD = ['폰', '기기', '상태', '관리자', '연결한 때', '마지막 사용', '메모', '호수'];
 var LOG_HEAD = ['날짜', '폰', '조회', '명단에 없던 조회', '처음', '마지막'];
 var VISITOR_HEAD = ['날짜', '차량번호', '상태', '내용'];
 var VISIT_HEAD = ['등록한 때', '차량번호', '호수', '등록한 곳', '만료'];
@@ -41,8 +41,8 @@ var LIMIT = {
 
 var FUNCTIONS = [
   'book_', 'setup', 'fingerprint_', 'checkApp', 'doGet', 'doPost', 'json_', 'login_', 'who_', 'find_', 'memo_', 'memos_', 'key_', 'visit_', 'visits_', 'visitors_', 'cars_',
-  'props_', 'tokens_', 'isOwner_', 'phone_', 'tab_', 'pick_', 'yes_', 'phonesSheet_', 'cleanCode_', 'hash_',
-  'random_', 'kind_', 'stamp_', 'todayRows_', 'log_', 'add_', 'prune_', 'alert_', 'alertOnce_', 'pending_', 'onOpen',
+  'props_', 'tokens_', 'isOwner_', 'phone_', 'unit_', 'known_', 'home_', 'tab_', 'pick_', 'yes_', 'phonesSheet_', 'cleanCode_', 'hash_',
+  'random_', 'kind_', 'stamp_', 'todayRows_', 'log_', 'add_', 'prune_', 'alert_', 'alertOnce_', 'alerts_', 'seen_', 'pending_', 'onOpen',
   'ask_', 'say_', 'link_', 'menuUrl', 'menuCode', 'changeCode', 'codeProblem_', 'saveCode_', 'menuLink', 'menuSeen',
   'esc_', 'field_', 'box_'
 ];
@@ -70,6 +70,7 @@ function setup() {
   tab_(ALERTS, ALERT_HEAD);
   tab_(VISITS, VISIT_HEAD);
   var sheet = phonesSheet_();
+  if (!sheet.getRange(1, 8).getDisplayValue()) sheet.getRange(1, 8).setValue(PHONE_HEAD[7]); // sheets made before units were asked
   // Connections that were interrupted before the phone was written to the sheet.
   for (var id in tokens_()) if (!phone_(id)) p.deleteProperty('p_' + id);
   var list = cars_(), visitors = memos_();
@@ -129,7 +130,7 @@ function doPost(e) {
     if (!lock.tryLock(15000)) out = { error: 'busy' };
     else {
       try {
-        out = req.action === 'login' ? login_(req) : req.action === 'find' ? find_(req) : req.action === 'memo' ? memo_(req) : req.action === 'visit' ? visit_(req) : { error: 'bad_request' };
+        out = req.action === 'login' ? login_(req) : req.action === 'find' ? find_(req) : req.action === 'memo' ? memo_(req) : req.action === 'visit' ? visit_(req) : req.action === 'seen' ? seen_(req) : req.action === 'home' ? home_(req) : { error: 'bad_request' };
         SpreadsheetApp.flush();
       } finally { lock.releaseLock(); }
     }
@@ -148,6 +149,8 @@ function login_(req) {
   if (cache.get('locked') || wrongToday >= LIMIT.codeFailsDay) return { error: 'locked' };
   var code = p.getProperty('code');
   if (!code) return { error: 'no_code' };
+  var unit = unit_(req.unit);
+  if (req.unit !== undefined && !unit) return { error: 'bad_unit' }; // not counted as a wrong code
   if (hash_(cleanCode_(req.code)) !== code) {
     var fails = Number(cache.get('fails') || 0) + 1;
     cache.put('fails', String(fails), 600);
@@ -171,12 +174,26 @@ function login_(req) {
   p.setProperty('lastPhone', String(n));
   // The first phone after a code is set belongs to the owner: it sees units and receives the alerts.
   var sheet = phonesSheet_();
-  add_(sheet, [id, kind_(req.device), '사용', !connected ? '예' : '', stamp_('yyyy-MM-dd HH:mm'), '', '']);
+  add_(sheet, [id, kind_(req.device), '사용', !connected ? '예' : '', stamp_('yyyy-MM-dd HH:mm'), '', '', unit]);
   sheet.getRange(sheet.getLastRow(), 3).setDataValidation(pick_(['사용', '차단']));
   sheet.getRange(sheet.getLastRow(), 4).setDataValidation(yes_());
   p.setProperty('p_' + id, hash_(token)); // last, so a failure above leaves no half-connected phone
-  if (connected) alert_(id, '새 폰이 연결됐습니다. 아는 입주민의 폰인지 확인해 주세요.');
-  return { token: token, name: id, alerts: pending_(phone_(id)) };
+  if (connected) alert_(id, '새 폰이 연결됐습니다. 아는 입주민의 폰인지 확인해 주세요.' + (unit && !known_(unit) ? ' 명단에 없는 호수입니다.' : ''));
+  return { token: token, name: id, unit: unit, alerts: pending_(phone_(id)) };
+}
+
+// The unit is what the resident typed. It tells the owner whose phone it is and proves nothing.
+function unit_(s) { var m = String(s || '').trim().match(/^(\d{3,4})\s*호?$/); return m ? m[1] : ''; }
+function known_(unit) { return cars_().cars.some(function (c) { return c.unit === unit; }); }
+// A phone connected before units were asked adds its own once. Later changes are made in the sheet.
+function home_(req) {
+  var phone = who_(req.token), unit = unit_(req.unit);
+  if (phone.error) return phone;
+  if (phone.unit) return { unit: phone.unit };
+  if (!unit) return { error: 'bad_unit' };
+  phonesSheet_().getRange(phone.row, 8).setNumberFormat('@').setValue(unit);
+  if (!phone.owner && !known_(unit)) alert_(phone.id, '명단에 없는 호수를 적었습니다. 아는 입주민의 폰인지 확인해 주세요.');
+  return { unit: unit };
 }
 
 // The connected phone that a request comes from, or an error.
@@ -234,6 +251,7 @@ function find_(req) {
       return c.visitor ? { unit: c.unit, plate: c.plate, visitor: true, until: c.until, times: c.times } : { unit: c.unit, plate: c.plate, note: c.note };
     }),
     alerts: pending_(phone),
+    alertList: alerts_().map(function (a) { return { at: a.at, phone: a.phone, text: a.text }; }),
     memos: whole && miss ? memos_(region, num, letter, last4) : null
   };
   // Residents: plates to compare by eye, or one word. Sorted, so the order says nothing about the units.
@@ -349,7 +367,7 @@ function isOwner_(row) { return /^(예|받음)$/.test(String(row[3] || '').trim(
 function phone_(id) {
   var rows = phonesSheet_().getDataRange().getDisplayValues();
   for (var i = 1; i < rows.length; i++) if (rows[i][0] === id)
-    return { id: id, row: i + 1, state: rows[i][2].trim(), owner: isOwner_(rows[i]) };
+    return { id: id, row: i + 1, state: rows[i][2].trim(), owner: isOwner_(rows[i]), unit: unit_(rows[i][7]) };
   return null; // a deleted row blocks the phone
 }
 function tab_(name, head) {
@@ -413,18 +431,31 @@ function prune_(sheet, days) {
   while (n + 1 < rows.length && rows[n + 1][0].slice(0, 10) < limit) n++;
   if (n) sheet.deleteRows(2, n);
 }
-function alert_(id, text) { add_(tab_(ALERTS, ALERT_HEAD), [stamp_('yyyy-MM-dd HH:mm'), id, text, '']); }
+function alert_(id, text) {
+  var phone = id && phone_(id);
+  add_(tab_(ALERTS, ALERT_HEAD), [stamp_('yyyy-MM-dd HH:mm'), id + (phone && phone.unit ? ' (' + phone.unit + '호)' : ''), text, '']);
+}
 function alertOnce_(id, kind, text) {
   var key = 'a_' + kind + '_' + id, day = stamp_('yyyy-MM-dd'), p = props_();
   if (p.getProperty(key) === day) return;
   p.setProperty(key, day);
   alert_(id, text);
 }
-// Number of alerts not checked yet. Only the owner's phone gets it.
-function pending_(phone) {
-  if (!phone.owner) return 0;
-  return tab_(ALERTS, ALERT_HEAD).getDataRange().getDisplayValues().slice(1)
-    .filter(function (r) { return r[0] && !r[3].trim(); }).length;
+// Alerts not checked yet. Only the owner's phone gets them.
+function alerts_() {
+  return tab_(ALERTS, ALERT_HEAD).getDataRange().getDisplayValues().map(function (r, i) {
+    return { row: i + 1, at: r[0], phone: r[1], text: r[2], seen: String(r[3] || '').trim() };
+  }).slice(1).filter(function (a) { return a.at && !a.seen; });
+}
+function pending_(phone) { return phone.owner ? alerts_().length : 0; }
+// The owner checked one alert: its row is deleted. Already gone is fine.
+function seen_(req) {
+  var phone = who_(req.token), gone = req.alert || {};
+  if (phone.error) return phone;
+  if (!phone.owner) return { error: 'bad_request' };
+  var hit = alerts_().filter(function (a) { return a.at === gone.at && a.phone === gone.phone && a.text === gone.text; })[0];
+  if (hit) tab_(ALERTS, ALERT_HEAD).deleteRows(hit.row, 1);
+  return { alertList: alerts_().map(function (a) { return { at: a.at, phone: a.phone, text: a.text }; }) };
 }
 
 // ---- Sheet menu ----
