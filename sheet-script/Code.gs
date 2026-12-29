@@ -15,7 +15,7 @@
  * the permission for spreadsheets in general, but only the one saved by setup() is opened.
  */
 
-var VERSION = '17';
+var VERSION = '18';
 var APP_URL = 'https://syntech-3rror.github.io/e1nstower-p4rk/';
 var TZ = 'Asia/Seoul';
 var LIST = '명단', PHONES = '연결된 폰', LOG = '사용 기록', ALERTS = '알림', VISITORS = '미확인 차량', VISITS = '방문차량', CHATS = '카톡 사용자', ASKS = '입주민 신청';
@@ -53,7 +53,7 @@ var FUNCTIONS = [
   'props_', 'tokens_', 'isOwner_', 'phone_', 'unit_', 'known_', 'home_', 'tab_', 'pick_', 'yes_', 'phonesSheet_', 'cleanCode_', 'hash_',
   'random_', 'kind_', 'stamp_', 'todayRows_', 'log_', 'add_', 'prune_', 'end_', 'alert_', 'alertOnce_', 'alerts_', 'seen_', 'pending_', 'onOpen',
   'ask_', 'say_', 'link_', 'menuUrl', 'menuCode', 'changeCode', 'codeProblem_', 'saveCode_', 'menuLink', 'menuSeen',
-  'esc_', 'field_', 'box_', 'chat_', 'chatUser_', 'chatLogin_', 'chatPlate_', 'chatOpen_', 'chatCancel_', 'applyCar_', 'asks_', 'requests_', 'decide_', 'menuChat', 'changeChat', 'chatProblem_', 'saveChat_'
+  'esc_', 'field_', 'box_', 'chat_', 'chatUser_', 'chatLogin_', 'chatPlate_', 'chatOpen_', 'chatCancel_', 'applyCar_', 'asks_', 'requests_', 'decide_', 'push_', 'menuChat', 'changeChat', 'chatProblem_', 'saveChat_'
 ];
 
 // ---- The one sheet this script works with ----
@@ -141,7 +141,7 @@ function doPost(e) {
     if (!lock.tryLock(15000)) out = { error: 'busy' };
     else {
       try {
-        out = req.action === 'login' ? login_(req) : req.action === 'find' ? find_(req) : req.action === 'memo' ? memo_(req) : req.action === 'visit' ? visit_(req) : req.action === 'seen' ? seen_(req) : req.action === 'home' ? home_(req) : req.action === 'chat' ? chat_(req) : req.action === 'requests' || req.action === 'decide' ? decide_(req) : { error: 'bad_request' };
+        out = req.action === 'login' ? login_(req) : req.action === 'find' ? find_(req) : req.action === 'memo' ? memo_(req) : req.action === 'visit' ? visit_(req) : req.action === 'seen' ? seen_(req) : req.action === 'home' ? home_(req) : req.action === 'chat' ? chat_(req) : req.action === 'requests' || req.action === 'decide' ? decide_(req) : req.action === 'push' ? push_(req) : { error: 'bad_request' };
         SpreadsheetApp.flush();
       } finally { lock.releaseLock(); }
     }
@@ -325,7 +325,7 @@ function saveVisit_(from, unit, car) {
   if (rows.filter(function (r) { return r.from === from && r.at.slice(0, 10) === stamp_('yyyy-MM-dd'); }).length >= LIMIT.visits) return { error: 'visit_limit' };
   var sheet = tab_(VISITS, VISIT_HEAD), until = time(LIMIT.visitHours * 36e5);
   add_(sheet, [time(0), (car.region ? car.region + ' ' : '') + car.num + car.letter + ' ' + car.last4, unit, from, until]);
-  prune_(sheet, LIMIT.visitKeepDays);
+  prune_(sheet, LIMIT.visitKeepDays, rows);
   return { until: until };
 }
 // Every row that can be read. null: the columns are not the expected ones.
@@ -358,12 +358,12 @@ function visitors_() {
 // ---- KakaoTalk: the relay sends the text of one message and the user's opaque key ----
 // Only the menu choice is remembered, for 10 minutes: the plate that follows needs no second question. The answer is { text, buttons: [[label, message]], link: [label, address], linkMore: [label, message], images: [address] }.
 function chat_(req) {
-  var p = props_(), key = p.getProperty('chat_key');
+  var all = props_().getProperties(), key = all.chat_key;
   if (!key || req.key !== key || !req.user) return { error: 'auth' };
   var text = String(req.text || '').normalize('NFC').replace(/\s+/g, ' ').trim().slice(0, 200);
-  var hash = hash_('kakao ' + req.user), user = chatUser_(hash), car = chatPlate_(text);
+  var hash = hash_('kakao ' + req.user), user = chatUser_(hash, all), car = chatPlate_(text);
   // The guide's picture addresses with spaces between. Kakao shows 3 in one answer, the next ones follow by a button. The button is there once they are set.
-  var guide = (p.getProperty('guide') || '').split(/\s+/).filter(function (u) { return /^https:\/\//.test(u); });
+  var guide = (all.guide || '').split(/\s+/).filter(function (u) { return /^https:\/\//.test(u); });
   var result = ['신청 결과', '신청 결과'], cancel = ['직전 등록 취소', '직전 등록 취소'];
   // What can be chosen now. Cancelling is offered only when there is something to cancel.
   var menu = function () {
@@ -403,7 +403,8 @@ function chat_(req) {
   if (visit === listed) return { text: plate + '\n\n번호가 맞으면 어떻게 등록할지 골라 주세요. 틀리면 번호를 다시 보내 주세요.', buttons: [asVisit, asListed] };
   var d = visit ? saveVisit_(user.id, user.unit, car) : applyCar_(user, car, plate);
   if (d.until) return { text: plate + '\n방문차량으로 등록했습니다.\n\n' + user.unit + '호 방문, ' + d.until.replace(/^\d+-0?(\d+)-0?(\d+) /, '$1월 $2일 ') + '까지', buttons: [cancel] };
-  if (d.asked) return { text: plate + '\n입주민 차량으로 신청했습니다.\n\n관리자가 승인하면 명단에 들어갑니다. 결과는 "신청 결과"를 눌러 확인해 주세요. 그 전에 주차하면 방문차량으로도 등록해 주세요.', buttons: [asVisit, result, cancel] };
+  // The relay wakes the owner's phone with "push" after the answer. KakaoTalk never gets it.
+  if (d.asked) return { push: d.fresh && all.push ? JSON.parse(all.push) : null, text: plate + '\n입주민 차량으로 신청했습니다.\n\n관리자가 승인하면 명단에 들어갑니다. 결과는 "신청 결과"를 눌러 확인해 주세요. 그 전에 주차하면 방문차량으로도 등록해 주세요.', buttons: [asVisit, result, cancel] };
   return { text: d.error === 'listed' ? plate + '\n이미 등록된 입주민 차량입니다.' :
     d.error === 'full' ? '입주민 차량은 한 호수에 ' + LIMIT.unitCars + '대까지 신청할 수 있습니다. ' + user.unit + '호는 등록됐거나 승인을 기다리는 차량이 이미 ' + LIMIT.unitCars + '대입니다.\n\n바꿔야 하는 차량이 있으면 관리자에게 알려 주세요.' :
     /_limit$/.test(d.error) ? '오늘 보낼 수 있는 수를 넘었습니다. 내일 다시 하거나 관리자에게 알려 주세요.' :
@@ -434,8 +435,8 @@ function chatCancel_(user, car, text, menu) {
   if (!cars.length) return { text: none || '취소할 등록이 없습니다.', buttons: menu() };
   return { text: (none ? none + '\n\n' : '') + '취소할 차량을 골라 주세요.', buttons: cars.map(function (o) { return [o.plate + (o.visit ? ' 방문' : ' 신청'), o.plate + (o.visit ? ' 방문차량' : ' 입주민 차량') + ' 취소']; }) };
 }
-function chatUser_(hash) {
-  var all = props_().getProperties(), id = '';
+function chatUser_(hash, all) {
+  var id = '';
   for (var k in all) if (k.indexOf('k_') === 0 && all[k] === hash) id = k.slice(2);
   if (!id) return null;
   var rows = tab_(CHATS, CHAT_HEAD).getDataRange().getDisplayValues();
@@ -489,8 +490,8 @@ function applyCar_(user, car, plate) {
   if (Object.keys(known).length + all.filter(function (a) { return a.state === '대기' && ofUnit(a); }).length >= LIMIT.unitCars) return { error: 'full' };
   if (all.filter(function (a) { return a.from === user.id && a.at.slice(0, 10) === stamp_('yyyy-MM-dd'); }).length >= LIMIT.asks) return { error: 'ask_limit' };
   add_(sheet, [stamp_('yyyy-MM-dd HH:mm'), plate, user.unit, user.id, '대기', '']);
-  prune_(sheet, LIMIT.visitKeepDays);
-  return { asked: true };
+  prune_(sheet, LIMIT.visitKeepDays, all);
+  return { asked: true, fresh: true };
 }
 function asks_() {
   var sheet = book_().getSheetByName(ASKS);
@@ -502,7 +503,7 @@ function asks_() {
 function requests_() {
   return (asks_() || []).filter(function (a) { return a.state === '대기'; }).map(function (a) { return { at: a.at, plate: a.plate, unit: a.unit, from: a.from }; });
 }
-// Only the owner's phone sees the waiting cars and decides. "requests" only reads them.
+// Only the owner's phone sees the waiting cars and decides. "requests" only reads them, and the alerts, when the app opens.
 function decide_(req) {
   var phone = who_(req.token), r = req.request || {};
   if (phone.error) return phone;
@@ -521,7 +522,16 @@ function decide_(req) {
       tab_(ASKS, ASK_HEAD).getRange(hit.row, 5, 1, 2).setValues([[req.ok === true ? '승인' : '거절', stamp_('yyyy-MM-dd HH:mm')]]);
     }
   }
-  return { requests: requests_() };
+  return { requests: requests_(), alerts: pending_(phone), alertList: alerts_().map(function (a) { return { at: a.at, phone: a.phone, text: a.text }; }) };
+}
+
+// Where the owner's phone takes notifications, and the key made on that phone for signing them. One phone: the latest.
+function push_(req) {
+  var phone = who_(req.token), at = String(req.endpoint || ''), key = req.key || {};
+  if (phone.error) return phone;
+  if (!phone.owner || !/^https:\/\/[^\s"]{10,900}$/.test(at) || ['x', 'y', 'd', 'pub'].some(function (k) { return !/^[\w-]{40,100}$/.test(String(key[k] || '')); })) return { error: 'bad_request' };
+  props_().setProperty('push', JSON.stringify({ endpoint: at, key: { x: key.x, y: key.y, d: key.d, pub: key.pub } }));
+  return { ok: true };
 }
 
 // ---- Registered cars ----
@@ -609,8 +619,10 @@ function add_(sheet, row) {
   sheet.getRange(at, 1, 1, row.length).setNumberFormat('@').setValues([row]);
 }
 // Rows older than the limit are deleted, except visiting cars without an end.
-function prune_(sheet, days) {
+// "known" are the rows read a moment ago: without an old one there, the sheet is not read again. KakaoTalk waits only 5 seconds.
+function prune_(sheet, days, known) {
   var limit = Utilities.formatDate(new Date(Date.now() - (days || LIMIT.keepDays) * 864e5), TZ, 'yyyy-MM-dd');
+  if (known && !known.some(function (r) { return r.at.slice(0, 10) < limit && r.until !== NO_END; })) return;
   var rows = sheet.getDataRange().getDisplayValues();
   for (var i = rows.length - 1; i > 0; i--)
     if (/^\d{4}-\d\d-\d\d/.test(rows[i][0]) && rows[i][0].slice(0, 10) < limit && !(sheet.getName() === VISITS && end_(rows[i][4]) === NO_END)) sheet.deleteRows(i + 1, 1);

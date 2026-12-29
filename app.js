@@ -625,7 +625,7 @@ let promptInstall = null, alerts = 0, alertList = null, requests = [];
 
 function showAlerts(n, list, asked = requests) {
   const next = Array.isArray(list) ? list : null;
-  store.set('owner', next ? '1' : ''); // only the owner's phone gets a list
+  store.set('owner', next ? '1' : 'no'); // only the owner's phone gets a list
   if ((n | 0) === alerts && JSON.stringify([next, asked]) === JSON.stringify([alertList, requests])) return;
   requests = asked;
   alerts = n | 0;
@@ -671,14 +671,72 @@ const requestsCard = () => {
     return el('div', 'request', el('div', 'row', plate(r.plate), el('strong', '', r.unit + '호')), el('p', '', `${untilText(r.at)} · ${r.from}`), el('div', 'two', no, yes));
   }), err);
 };
-// Asked once when the app opens. A resident's phone never asks.
-const loadRequests = async () => {
-  if (!store.get('owner') || !store.get('token')) return;
+// Asked when the app is opened or comes back to the screen. A resident's phone asks once and then remembers that it is not the owner's.
+let askedAt = 0;
+const loadRequests = async now => {
+  if (store.get('owner') === 'no' || !store.get('token') || !now && Date.now() - askedAt < 20000) return;
+  askedAt = Date.now();
   const d = await askSheet({ action: 'requests', token: store.get('token') });
-  if (!Array.isArray(d.requests) || JSON.stringify(d.requests) === JSON.stringify(requests)) return;
-  requests = d.requests;
-  drawSetup();
+  if (d.error === 'bad_request') store.set('owner', 'no');
+  if (!Array.isArray(d.requests)) return false;
+  if (Array.isArray(d.alertList)) showAlerts(d.alerts, d.alertList, d.requests);
+  else { store.set('owner', '1'); requests = d.requests; drawSetup(); } // an older lookup service
+  return true;
 };
+document.addEventListener('visibilitychange', () => { if (!document.hidden) loadRequests(); });
+const asked = $('asked'), askedNone = $('asked-none');
+asked.onclick = async () => {
+  asked.disabled = true;
+  askedNone.textContent = '확인하는 중입니다.';
+  const ok = await loadRequests(true);
+  asked.disabled = false;
+  askedNone.textContent = !ok ? '확인하지 못했습니다. 인터넷 연결을 확인하고 다시 눌러 주세요.' : requests.length ? '' : '기다리는 신청이 없습니다.';
+  if (ok && requests.length) document.querySelector('.request')?.closest('.setup').scrollIntoView({ block: 'start', behavior: 'smooth' });
+};
+
+// ---- Notification on the owner's phone when a resident asks ----
+let pushOff = false; // true: this phone could get notifications and does not
+const checkPush = async () => {
+  if (store.get('owner') !== '1' || !('PushManager' in window) || !('Notification' in window)) return;
+  const sub = await (await navigator.serviceWorker.ready).pushManager.getSubscription();
+  const off = !sub || sub.endpoint !== store.get('push') || Notification.permission !== 'granted';
+  if (off !== pushOff) { pushOff = off; drawSetup(); }
+};
+const stopPush = async () => {
+  store.set('push', '');
+  pushOff = false;
+  await (await navigator.serviceWorker?.getRegistration())?.pushManager?.getSubscription().then(s => s?.unsubscribe());
+};
+const b64 = buf => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const pushCard = () => {
+  if (!pushOff || store.get('owner') !== '1') return null;
+  const err = el('p', 'err');
+  err.setAttribute('role', 'alert');
+  const on = btn('알림 켜기', async () => {
+    on.disabled = true;
+    err.textContent = '';
+    try {
+      if (await Notification.requestPermission() !== 'granted') throw '폰 설정에서 이 앱의 알림을 허용한 뒤 다시 눌러 주세요.';
+      const reg = await navigator.serviceWorker.ready;
+      await (await reg.pushManager.getSubscription())?.unsubscribe();
+      // The signing key is made here, so nobody has to copy one by hand.
+      const pair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+      const raw = await crypto.subtle.exportKey('raw', pair.publicKey), { x, y, d } = await crypto.subtle.exportKey('jwk', pair.privateKey);
+      const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: raw });
+      const got = await askSheet({ action: 'push', token: store.get('token'), endpoint: sub.endpoint, key: { x, y, d, pub: b64(raw) } });
+      if (!got.ok) throw '알림을 켜지 못했습니다. 인터넷 연결을 확인하고 다시 눌러 주세요.';
+      store.set('push', sub.endpoint);
+      pushOff = false;
+      drawSetup();
+      reg.showNotification('알림을 켰습니다', { body: '입주민 차량 신청이 들어오면 이렇게 알려 드립니다.', icon: 'icons/icon-192.png', tag: 'request' }).catch(() => {});
+    } catch (e) {
+      on.disabled = false;
+      err.textContent = typeof e === 'string' ? e : '이 폰에서 알림을 켜지 못했습니다.';
+    }
+  }, 'main');
+  return section('신청 알림', el('p', '', '입주민 차량 신청이 들어오면 이 폰에 바로 알립니다.'), on, err);
+};
+navigator.serviceWorker?.addEventListener('message', () => loadRequests(true));
 
 const appLink = () => location.origin + location.pathname + (store.get('api') ? '#' + store.get('api') : '');
 const outside = () => 'kakaotalk://web/openExternal?url=' + encodeURIComponent(appLink());
@@ -751,6 +809,7 @@ const codeCard = message => {
     b.textContent = '연결하기';
     if (!d.token) return err.textContent = LOGIN[d.error] || PROBLEMS[d.error] || '연결하지 못했습니다. 잠시 뒤 다시 시도해 주세요.';
     store.set('token', String(d.token));
+    store.set('owner', '');
     store.set('name', String(d.name || ''));
     store.set('home', String(d.unit || ''));
     alerts = d.alerts | 0;
@@ -799,13 +858,16 @@ function drawSetup(message) {
   const api = store.get('api'), on = !!(api && store.get('token'));
   // Keeps what is being typed: the connection cards are only drawn again when they change.
   tools.hidden = !on;
+  asked.hidden = store.get('owner') !== '1';
+  if (asked.hidden || requests.length) askedNone.textContent = '';
+  asked.textContent = '입주민 차량 신청 확인' + (requests.length ? ` (${requests.length}건)` : '');
   const cards = !api ? [inAppCard(), linkCard(message)] : !on ? [inAppCard(), codeCard(message)]
-    : [homeCard(), requestsCard(), alertsCard(), filesCard(), inAppCard() || installCard()];
+    : [homeCard(), requestsCard(), alertsCard(), pushCard(), filesCard(), inAppCard() || installCard()];
   setup.replaceChildren(...cards.filter(Boolean));
   const leave = el('button', '', '이 폰의 연결 끊기');
   leave.type = 'button';
   leave.onclick = () => {
-    if (leave.dataset.sure) { store.set('token', ''); store.set('name', ''); store.set('owner', ''); alerts = 0; requests = []; reset(); drawSetup(); }
+    if (leave.dataset.sure) { store.set('token', ''); store.set('name', ''); store.set('owner', ''); alerts = 0; requests = []; stopPush().catch(() => {}); reset(); drawSetup(); }
     else { leave.dataset.sure = '1'; leave.textContent = '한 번 더 누르면 끊습니다. 다시 쓰려면 확인 코드가 필요합니다.'; }
   };
   foot.replaceChildren(...[on && store.get('name') ? el('p', '', `연결된 이름: ${store.get('home') ? store.get('home') + '호' : store.get('name')}`) : null,
@@ -824,7 +886,7 @@ const fromHash = () => {
 addEventListener('hashchange', fromHash);
 fromHash();
 drawSetup();
-loadRequests();
+loadRequests().then(checkPush).catch(() => {});
 // A link tapped in KakaoTalk goes on to the phone's own browser, once. The card with the button stays for phones where that fails.
 if (/KAKAOTALK/i.test(ua) && store.get('api') && !store.get('token') && !sessionStorage.sent) {
   sessionStorage.sent = '1';
