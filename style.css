@@ -51,6 +51,7 @@ h2{font-size:32px}
 .setup:first-child{border-top:0}
 .setup .in{display:grid;gap:12px}
 .setup h2{font-size:25px}
+.alert{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 0;border-top:1px solid var(--line)}.alert .btn{flex:none;width:48px;min-height:48px;padding:0}.setup .err:empty{display:none}
 .setup .err{color:light-dark(#b01c13,#ff9d94);font-weight:600}
 .text{display:grid;gap:6px;font-weight:600}
 .text input{width:100%;min-height:54px;padding:8px 14px;border:2px solid var(--soft);border-radius:10px;background:var(--bg);color:var(--ink);font:600 20px/1.2 var(--sans)}

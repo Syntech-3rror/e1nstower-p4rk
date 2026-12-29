@@ -85,12 +85,12 @@ const find = async p => {
   }
   const same = d.cars.map(c => ({ unit: String(c.unit || ''), note: String(c.note || ''), visitor: c.visitor === true, until: String(c.until || ''), times: Number(c.times) || 0, ...parsePlate(c.plate) })).filter(c => c.last4 === p.last4);
   if (!p.num) {
-    showAlerts(d.alerts);
+    showAlerts(d.alerts, d.alertList);
     return { result: same.length ? 'pick' : 'none', cars: same };
   }
   const near = same.filter(c => c.num === p.num && c.letter === p.letter);
   const cars = near.filter(c => c.region === p.region);
-  showAlerts(d.alerts);
+  showAlerts(d.alerts, d.alertList);
   return { result: cars.length ? cars[0].visitor ? 'visitor' : 'match' : near.length && !p.region ? 'region' : 'none', cars, memos: Array.isArray(d.memos) ? d.memos : null };
 };
 
@@ -148,7 +148,7 @@ const showVisit = (typed = '') => {
     return [i, el('label', 'text', label, i)];
   };
   const [car, carBox] = field('차량번호 전체', typed, { maxLength: 16, placeholder: '123가 4567' });
-  const [unit, unitBox] = field('방문하는 호수', store.get('unit'), { maxLength: 5, inputMode: 'numeric', placeholder: '000' });
+  const [unit, unitBox] = field('방문하는 호수', store.get('home') || store.get('unit'), { maxLength: 5, inputMode: 'numeric', placeholder: '000' });
   const err = el('p', 'err');
   err.setAttribute('role', 'alert');
   const add = btn('24시간 등록하기', async () => {
@@ -616,9 +616,35 @@ const LOGIN = {
   too_many_phones: '연결할 수 있는 폰 수를 넘었습니다. 관리자에게 알려 주세요.',
   no_code: '아직 확인 코드가 정해지지 않았습니다. 관리자에게 알려 주세요.'
 };
-let promptInstall = null, alerts = 0;
+let promptInstall = null, alerts = 0, alertList = null;
 
-function showAlerts(n) { if ((n | 0) !== alerts) { alerts = n | 0; drawSetup(); } }
+function showAlerts(n, list) {
+  const next = Array.isArray(list) ? list : null;
+  if ((n | 0) === alerts && JSON.stringify(next) === JSON.stringify(alertList)) return;
+  alerts = n | 0;
+  alertList = next;
+  drawSetup();
+}
+// Owner's phone only. The X deletes the alert from the sheet.
+const alertsCard = () => {
+  if (!alerts) return null;
+  const title = `확인할 알림이 ${alerts}건 있습니다`;
+  if (!alertList) return section(title, el('p', '', '평소와 다른 사용이 있었습니다. 구글 시트의 "알림" 탭에서 확인해 주세요.'));
+  const err = el('p', 'err');
+  err.setAttribute('role', 'alert');
+  return section(title, ...alertList.map(a => {
+    const x = btn('✕', async () => {
+      x.disabled = true;
+      err.textContent = '';
+      const d = await askSheet({ action: 'seen', token: store.get('token'), alert: a });
+      if (Array.isArray(d.alertList)) return showAlerts(d.alertList.length, d.alertList);
+      x.disabled = false;
+      err.textContent = '알림을 지우지 못했습니다. 인터넷 연결을 확인하고 다시 눌러 주세요.';
+    }, 'ghost');
+    x.setAttribute('aria-label', '확인하고 지우기');
+    return el('div', 'alert', el('p', '', el('b', '', [untilText(a.at), a.phone].filter(Boolean).join(' · ')), el('br'), a.text), x);
+  }), err);
+};
 
 const inAppCard = () => {
   // Chat apps open links in their own browser, where installing is not possible.
@@ -640,28 +666,58 @@ const linkCard = message => {
   input.addEventListener('keydown', e => { if (e.key === 'Enter') go(); });
   return section('연결 링크 넣기', el('p', '', '관리자에게 받은 연결 링크를 붙여 넣어 주세요. 아인스타워 입주민만 쓸 수 있습니다.'), field('연결 링크', input), err, btn('다음', go, 'main'));
 };
+// The unit only tells the owner whose phone this is.
+const HOME_NOTE = '누구 폰인지 알아보는 데만 쓰고, 관리자에게만 보입니다.';
+const unitInput = value => Object.assign(el('input'), { type: 'text', autocomplete: 'off', inputMode: 'numeric', maxLength: 5, placeholder: '000', value });
+const unitOf = input => (squash(input.value).match(/^(\d{3,4})호?$/) || [])[1] || '';
+const BAD_UNIT = '호수를 숫자로 넣어 주세요. 예: 101';
+let homeDraft = '';
+// Shown until it is answered, on phones that were connected before units were asked.
+const homeCard = () => {
+  if (store.get('home')) return null;
+  const input = unitInput(homeDraft), err = el('p', 'err');
+  err.setAttribute('role', 'alert');
+  input.oninput = () => { homeDraft = input.value; };
+  const save = btn('저장', async () => {
+    const unit = unitOf(input);
+    err.textContent = unit ? '' : BAD_UNIT;
+    if (!unit) return input.focus();
+    save.disabled = true;
+    const d = await askSheet({ action: 'home', token: store.get('token'), unit });
+    if (d.unit) { store.set('home', String(d.unit)); return drawSetup(); }
+    if (d.error === 'auth') return showProblem('auth');
+    save.disabled = false;
+    err.textContent = PROBLEMS[d.error] || '저장하지 못했습니다. 잠시 뒤 다시 눌러 주세요.';
+  }, 'main');
+  input.addEventListener('keydown', e => { if (e.key === 'Enter') save.click(); });
+  return section('몇 호에 사시나요?', el('p', '', `한 번만 넣으면 됩니다. ${HOME_NOTE}`), field('호수', input), err, save);
+};
 const codeCard = message => {
   const input = el('input');
   Object.assign(input, { type: 'text', autocomplete: 'off', autocapitalize: 'characters', spellcheck: false, maxLength: 60, id: 'code' });
+  const home = unitInput(store.get('home'));
   const err = el('p', 'err', message || '');
   const b = btn('연결하기', () => go(), 'main');
   const go = async () => {
     if (!input.value.trim() || b.disabled) return;
+    const unit = unitOf(home);
+    if (!unit) { err.textContent = BAD_UNIT; return home.focus(); }
     b.disabled = true;
     b.textContent = '연결하는 중입니다';
     err.textContent = '';
-    const d = await askSheet({ action: 'login', code: input.value, device: isIOS ? 'iPhone' : isAndroid ? 'Android' : '' });
+    const d = await askSheet({ action: 'login', code: input.value, unit, device: isIOS ? 'iPhone' : isAndroid ? 'Android' : '' });
     b.disabled = false;
     b.textContent = '연결하기';
     if (!d.token) return err.textContent = LOGIN[d.error] || PROBLEMS[d.error] || '연결하지 못했습니다. 잠시 뒤 다시 시도해 주세요.';
     store.set('token', String(d.token));
     store.set('name', String(d.name || ''));
+    store.set('home', String(d.unit || ''));
     alerts = d.alerts | 0;
     drawSetup();
     scrollTo({ top: 0 });
   };
-  input.addEventListener('keydown', e => { if (e.key === 'Enter') go(); });
-  return section('확인 코드 넣기', el('p', '', '관리자에게 받은 확인 코드를 처음 한 번만 넣으면 됩니다.'), field('확인 코드', input), err, b,
+  for (const i of [input, home]) i.addEventListener('keydown', e => { if (e.key === 'Enter') go(); });
+  return section('확인 코드 넣기', el('p', '', '관리자에게 받은 확인 코드를 처음 한 번만 넣으면 됩니다.'), field('확인 코드', input), field('사는 호수', home), el('p', '', `호수는 ${HOME_NOTE}`), err, b,
     btn('다른 연결 링크 넣기', () => { store.set('api', ''); drawSetup(); }, 'ghost'));
 };
 const installCard = () => {
@@ -704,7 +760,7 @@ function drawSetup(message) {
   // Keeps what is being typed: the connection cards are only drawn again when they change.
   tools.hidden = !on;
   const cards = !api ? [inAppCard(), linkCard(message)] : !on ? [inAppCard(), codeCard(message), inAppCard() ? null : installCard()]
-    : [alerts ? section(`확인할 알림이 ${alerts}건 있습니다`, el('p', '', '평소와 다른 사용이 있었습니다. 구글 시트의 "알림" 탭에서 확인해 주세요.')) : null, filesCard(), inAppCard() || installCard()];
+    : [homeCard(), alertsCard(), filesCard(), inAppCard() || installCard()];
   setup.replaceChildren(...cards.filter(Boolean));
   const leave = el('button', '', '이 폰의 연결 끊기');
   leave.type = 'button';
