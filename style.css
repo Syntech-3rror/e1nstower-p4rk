@@ -21,7 +21,7 @@ h1{font-size:32px}
 #cam video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
 #cam p{position:absolute;inset:calc(16px + env(safe-area-inset-top)) 16px auto;text-align:center;font-weight:600;text-shadow:0 1px 4px #000}
 /* The middle of the plate box, 80% down the drawing, sits at 62% of the screen: where plates were in real photos. */
-#guide{--w:min(86vw,62vh);position:absolute;left:50%;top:62%;width:var(--w);transform:translate(-50%,-80%);filter:drop-shadow(0 0 3px #000c);pointer-events:none}
+#guide{--w:min(86vw,62vh);position:absolute;left:50%;top:62%;width:var(--w);transform:translate(-50%,-80%);filter:drop-shadow(0 0 3px #000c);pointer-events:none;overflow:visible}
 #guide .car{stroke:#fffc;stroke-width:3.5}#guide .spot{stroke:var(--ask);stroke-width:5}
 #cam .bar{position:absolute;inset:auto 16px calc(24px + env(safe-area-inset-bottom));display:grid;grid-template-columns:1fr 2fr;gap:10px}
 .or{margin:10px 0 8px;font-weight:600}
