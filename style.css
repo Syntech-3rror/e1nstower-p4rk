@@ -35,6 +35,7 @@ h1{font-size:32px}
 .hint{margin-top:8px;font-size:15px}
 .card.yes{background:var(--yes);color:#fff}.card.no{background:var(--no);color:#fff}.card.ask{background:var(--ask);color:#101820}
 .card.visit{background:light-dark(#5b3da8,#4a3190);color:#fff}.visit .text input{background:#fff;color:#101820}.visit .err{font-weight:600}.visit .err:empty{display:none}
+body:has(.page){background:light-dark(#5b3da8,#4a3190)}body:has(.page) :is(#tools,#setup,footer){display:none}
 .card .in{display:grid;gap:14px}
 h2{font-size:32px}
 .unit{font-size:88px;line-height:.95}

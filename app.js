@@ -139,6 +139,9 @@ const VISIT_PROBLEMS = {
   visit_tab: '시트의 "방문차량" 탭 첫 줄이 바뀌어 등록하지 못했습니다. 관리자에게 알려 주세요.',
   bad_request: '등록하지 못했습니다. 관리자에게 알려 주세요.'
 };
+// A screen of its own: while a .page card is shown, style.css hides the lookup screen. The phone's back button leaves it.
+const leaveVisit = () => history.state?.visit ? history.back() : reset();
+addEventListener('popstate', () => { if (out.querySelector('.page')) reset(); });
 const showVisit = (typed = '') => {
   clearTimeout(timer);
   turn++;
@@ -163,14 +166,16 @@ const showVisit = (typed = '') => {
     if (d.until) {
       store.set('unit', home);
       found = null;
-      return show('visit', el('h2', '', '방문차량으로 등록했습니다'), plate(plateText(p)), el('p', 'note', `${home}호 방문, ${untilText(String(d.until))}까지`), btn('다음 차 확인', reset, 'ghost'));
+      return show('visit page', el('h2', '', '방문차량으로 등록했습니다'), plate(plateText(p)), el('p', 'note', `${home}호 방문, ${untilText(String(d.until))}까지`), btn('다음 차 확인', leaveVisit, 'ghost'));
     }
     if (d.error === 'auth') return showProblem('auth');
     add.disabled = false;
     add.textContent = '24시간 등록하기';
     err.textContent = VISIT_PROBLEMS[d.error] || (d.error !== 'network' && PROBLEMS[d.error]) || '등록됐는지 확인하지 못했습니다. 인터넷 연결을 확인하고 다시 눌러 주세요. 다시 눌러도 한 번만 등록됩니다.';
   });
-  show('visit', el('h2', '', '방문차량 등록'), carBox, unitBox, err, add, btn('취소', reset, 'ghost'));
+  if (!history.state?.visit) history.pushState({ visit: 1 }, '');
+  show('visit page', el('h2', '', '방문차량 등록'), carBox, unitBox, err, add, btn('취소', leaveVisit, 'ghost'));
+  scrollTo({ top: 0 });
   (typed ? unit : car).focus({ preventScroll: true });
 };
 $('visit')?.addEventListener('click', () => showVisit());
@@ -717,8 +722,7 @@ const codeCard = message => {
     scrollTo({ top: 0 });
   };
   for (const i of [input, home]) i.addEventListener('keydown', e => { if (e.key === 'Enter') go(); });
-  return section('확인 코드 넣기', el('p', '', '관리자에게 받은 확인 코드를 처음 한 번만 넣으면 됩니다.'), field('확인 코드', input), field('사는 호수', home), el('p', '', `호수는 ${HOME_NOTE}`), err, b,
-    btn('다른 연결 링크 넣기', () => { store.set('api', ''); drawSetup(); }, 'ghost'));
+  return section('확인 코드 넣기', el('p', '', '관리자에게 받은 확인 코드를 처음 한 번만 넣으면 됩니다.'), field('확인 코드', input), field('사는 호수', home), el('p', '', `호수는 ${HOME_NOTE}`), err, b);
 };
 const installCard = () => {
   if (installed()) return null;
@@ -759,7 +763,7 @@ function drawSetup(message) {
   const api = store.get('api'), on = !!(api && store.get('token'));
   // Keeps what is being typed: the connection cards are only drawn again when they change.
   tools.hidden = !on;
-  const cards = !api ? [inAppCard(), linkCard(message)] : !on ? [inAppCard(), codeCard(message), inAppCard() ? null : installCard()]
+  const cards = !api ? [inAppCard(), linkCard(message)] : !on ? [inAppCard(), codeCard(message)]
     : [homeCard(), alertsCard(), filesCard(), inAppCard() || installCard()];
   setup.replaceChildren(...cards.filter(Boolean));
   const leave = el('button', '', '이 폰의 연결 끊기');
