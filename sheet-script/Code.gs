@@ -13,7 +13,7 @@
  * the permission for spreadsheets in general, but only the one saved by setup() is opened.
  */
 
-var VERSION = '15';
+var VERSION = '16';
 var APP_URL = 'https://syntech-3rror.github.io/e1nstower-p4rk/';
 var TZ = 'Asia/Seoul';
 var LIST = '명단', PHONES = '연결된 폰', LOG = '사용 기록', ALERTS = '알림', VISITORS = '미확인 차량', VISITS = '방문차량';
@@ -22,6 +22,7 @@ var LOG_HEAD = ['날짜', '폰', '조회', '명단에 없던 조회', '처음', 
 var VISITOR_HEAD = ['날짜', '차량번호', '상태', '내용'];
 var VISIT_HEAD = ['등록한 때', '차량번호', '호수', '등록한 곳', '만료'];
 var ALERT_HEAD = ['시각', '폰', '내용', '확인함'];
+var NO_END = '9999-12-31 23:59';
 var LIMIT = {
   codeFails: 10,       // wrong codes in 10 minutes, all phones together
   lockSeconds: 1800,
@@ -41,7 +42,7 @@ var LIMIT = {
 var FUNCTIONS = [
   'book_', 'setup', 'fingerprint_', 'checkApp', 'doGet', 'doPost', 'json_', 'login_', 'who_', 'find_', 'memo_', 'memos_', 'key_', 'visit_', 'visits_', 'visitors_', 'cars_',
   'props_', 'tokens_', 'isOwner_', 'phone_', 'unit_', 'known_', 'home_', 'tab_', 'pick_', 'yes_', 'phonesSheet_', 'cleanCode_', 'hash_',
-  'random_', 'kind_', 'stamp_', 'todayRows_', 'log_', 'add_', 'prune_', 'alert_', 'alertOnce_', 'alerts_', 'seen_', 'pending_', 'onOpen',
+  'random_', 'kind_', 'stamp_', 'todayRows_', 'log_', 'add_', 'prune_', 'end_', 'alert_', 'alertOnce_', 'alerts_', 'seen_', 'pending_', 'onOpen',
   'ask_', 'say_', 'link_', 'menuUrl', 'menuCode', 'changeCode', 'codeProblem_', 'saveCode_', 'menuLink', 'menuSeen',
   'esc_', 'field_', 'box_'
 ];
@@ -83,7 +84,7 @@ function fingerprint_() {
     var fn = globalThis[name];
     if (typeof fn !== 'function') throw new Error('Code.gs에 ' + name + ' 함수가 없습니다. 파일 전체를 다시 붙여 넣어 주세요.');
     return String(fn);
-  }).join('') + JSON.stringify([VERSION, LIMIT, PHONE_HEAD, LOG_HEAD, ALERT_HEAD, VISITORS, VISITOR_HEAD, VISITS, VISIT_HEAD]);
+  }).join('') + JSON.stringify([VERSION, NO_END, LIMIT, PHONE_HEAD, LOG_HEAD, ALERT_HEAD, VISITORS, VISITOR_HEAD, VISITS, VISIT_HEAD]);
   return Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, text.replace(/\s/g, ''), Utilities.Charset.UTF_8)
     .slice(0, 4).map(function (b) { return ('0' + (b & 255).toString(16)).slice(-2); }).join('');
 }
@@ -246,7 +247,7 @@ function find_(req) {
 
   if (phone.owner) return {
     cars: (noRegion ? same : match).map(function (c) { 
-      return c.visitor ? { unit: c.unit, plate: c.plate, visitor: true, until: c.until, times: c.times } : { unit: c.unit, plate: c.plate, note: c.note };
+      return c.visitor ? { unit: c.unit, plate: c.plate, visitor: true, until: c.until === NO_END ? '' : c.until, times: c.times } : { unit: c.unit, plate: c.plate, note: c.note };
     }),
     alerts: pending_(phone),
     alertList: alerts_().map(function (a) { return { at: a.at, phone: a.phone, text: a.text }; }),
@@ -320,7 +321,7 @@ function visits_() {
   if (VISIT_HEAD.some(function (h, i) { return String(rows[0][i] || '').trim() !== h; })) return null;
   rows.slice(1).forEach(function (r) {
     var m = r[1].normalize('NFC').replace(/[\s·.\-]/g, '').match(/^([가-힣]{2,})?(\d+)([가-힣])(\d{4})$/);
-    if (m) out.push({ at: r[0].trim(), plate: r[1].trim(), unit: r[2].trim().replace(/호$/, ''), from: r[3].trim(), until: r[4].trim(), region: m[1] || '', num: m[2], letter: m[3], last4: m[4] });
+    if (m) out.push({ at: r[0].trim(), plate: r[1].trim(), unit: r[2].trim().replace(/호$/, ''), from: r[3].trim(), until: end_(r[4]), region: m[1] || '', num: m[2], letter: m[3], last4: m[4] });
   });
   return out;
 }
@@ -423,12 +424,15 @@ function add_(sheet, row) {
   if (at > sheet.getMaxRows()) sheet.insertRowsAfter(sheet.getMaxRows(), 100);
   sheet.getRange(at, 1, 1, row.length).setNumberFormat('@').setValues([row]);
 }
+// Rows older than the limit are deleted, except visiting cars without an end.
 function prune_(sheet, days) {
   var limit = Utilities.formatDate(new Date(Date.now() - (days || LIMIT.keepDays) * 864e5), TZ, 'yyyy-MM-dd');
-  var rows = sheet.getDataRange().getDisplayValues(), n = 0;
-  while (n + 1 < rows.length && rows[n + 1][0].slice(0, 10) < limit) n++;
-  if (n) sheet.deleteRows(2, n);
+  var rows = sheet.getDataRange().getDisplayValues();
+  for (var i = rows.length - 1; i > 0; i--)
+    if (/^\d{4}-\d\d-\d\d/.test(rows[i][0]) && rows[i][0].slice(0, 10) < limit && !(sheet.getName() === VISITS && end_(rows[i][4]) === NO_END)) sheet.deleteRows(i + 1, 1);
 }
+// "무기한" typed in the sheet means no end. In the app and in older rows it is a date that never comes.
+function end_(s) { s = String(s || '').trim(); return s === '무기한' ? NO_END : s; }
 function alert_(id, text) {
   var phone = id && phone_(id);
   add_(tab_(ALERTS, ALERT_HEAD), [stamp_('yyyy-MM-dd HH:mm'), id + (phone && phone.unit ? ' (' + phone.unit + '호)' : ''), text, '']);
