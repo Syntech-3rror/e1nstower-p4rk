@@ -13,7 +13,7 @@
  * the permission for spreadsheets in general, but only the one saved by setup() is opened.
  */
 
-var VERSION = '14';
+var VERSION = '15';
 var APP_URL = 'https://syntech-3rror.github.io/e1nstower-p4rk/';
 var TZ = 'Asia/Seoul';
 var LIST = '명단', PHONES = '연결된 폰', LOG = '사용 기록', ALERTS = '알림', VISITORS = '미확인 차량', VISITS = '방문차량';
@@ -29,7 +29,6 @@ var LIMIT = {
   phones: 100,         // connected phones
   burst: 40,           // lookups in 10 minutes, per phone
   day: 300,            // lookups in a day, per phone
-  allDay: 600,         // lookups in a day, all residents' phones together
   warnBurst: 15,       // lookups in 10 minutes that raise an alert
   warnMisses: 20,      // unlisted lookups in a row that raise an alert
   warnDay: 60,
@@ -217,14 +216,9 @@ function find_(req) {
   var cache = CacheService.getScriptCache(), now = Date.now();
   var recent = JSON.parse(cache.get('r_' + id) || '[]').filter(function (t) { return now - t < 600000; });
   var rows = todayRows_(), mine = rows.filter(function (r) { return r.id === id; })[0], today = mine ? mine.count : 0;
-  // The owner patrols with this app: only the daily limit applies to that phone, and it does not use up the residents' total.
+  // The owner patrols with this app: only the daily limit applies to that phone.
   if (!phone.owner && recent.length >= LIMIT.burst || today >= LIMIT.day) {
     alertOnce_(id, 'limit', '조회 한도(10분 ' + LIMIT.burst + '번, 하루 ' + LIMIT.day + '번)를 넘어 조회를 막았습니다.');
-    return { error: 'limit' };
-  }
-  var owners = phonesSheet_().getDataRange().getDisplayValues().slice(1).filter(isOwner_).map(function (r) { return r[0]; });
-  if (!phone.owner && rows.reduce(function (n, r) { return n + (owners.indexOf(r.id) < 0 ? r.count : 0); }, 0) >= LIMIT.allDay) {
-    alertOnce_('', 'all', '입주민 폰의 하루 조회가 ' + LIMIT.allDay + '번을 넘어 오늘 조회를 막았습니다.');
     return { error: 'limit' };
   }
   recent.push(now);
