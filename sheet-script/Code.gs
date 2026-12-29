@@ -13,7 +13,7 @@
  * the permission for spreadsheets in general, but only the one saved by setup() is opened.
  */
 
-var VERSION = '11';
+var VERSION = '12';
 var APP_URL = 'https://syntech-3rror.github.io/e1nstower-p4rk/';
 var TZ = 'Asia/Seoul';
 var LIST = '명단', PHONES = '연결된 폰', LOG = '사용 기록', ALERTS = '알림', VISITORS = '미확인 차량', VISITS = '방문차량';
@@ -42,7 +42,7 @@ var LIMIT = {
 var FUNCTIONS = [
   'book_', 'setup', 'fingerprint_', 'checkApp', 'doGet', 'doPost', 'json_', 'login_', 'who_', 'find_', 'memo_', 'memos_', 'key_', 'visit_', 'visits_', 'visitors_', 'cars_',
   'props_', 'tokens_', 'isOwner_', 'phone_', 'tab_', 'pick_', 'yes_', 'phonesSheet_', 'cleanCode_', 'hash_',
-  'random_', 'kind_', 'stamp_', 'todayRows_', 'log_', 'add_', 'prune_', 'alert_', 'alertOnce_', 'pending_', 'onOpen',
+  'random_', 'kind_', 'stamp_', 'todayRows_', 'log_', 'add_', 'prune_', 'alert_', 'alertOnce_', 'alerts_', 'seen_', 'pending_', 'onOpen',
   'ask_', 'say_', 'link_', 'menuUrl', 'menuCode', 'changeCode', 'codeProblem_', 'saveCode_', 'menuLink', 'menuSeen',
   'esc_', 'field_', 'box_'
 ];
@@ -129,7 +129,7 @@ function doPost(e) {
     if (!lock.tryLock(15000)) out = { error: 'busy' };
     else {
       try {
-        out = req.action === 'login' ? login_(req) : req.action === 'find' ? find_(req) : req.action === 'memo' ? memo_(req) : req.action === 'visit' ? visit_(req) : { error: 'bad_request' };
+        out = req.action === 'login' ? login_(req) : req.action === 'find' ? find_(req) : req.action === 'memo' ? memo_(req) : req.action === 'visit' ? visit_(req) : req.action === 'seen' ? seen_(req) : { error: 'bad_request' };
         SpreadsheetApp.flush();
       } finally { lock.releaseLock(); }
     }
@@ -234,6 +234,7 @@ function find_(req) {
       return c.visitor ? { unit: c.unit, plate: c.plate, visitor: true, until: c.until, times: c.times } : { unit: c.unit, plate: c.plate, note: c.note };
     }),
     alerts: pending_(phone),
+    alertList: alerts_().map(function (a) { return { at: a.at, phone: a.phone, text: a.text }; }),
     memos: whole && miss ? memos_(region, num, letter, last4) : null
   };
   // Residents: plates to compare by eye, or one word. Sorted, so the order says nothing about the units.
@@ -420,11 +421,21 @@ function alertOnce_(id, kind, text) {
   p.setProperty(key, day);
   alert_(id, text);
 }
-// Number of alerts not checked yet. Only the owner's phone gets it.
-function pending_(phone) {
-  if (!phone.owner) return 0;
-  return tab_(ALERTS, ALERT_HEAD).getDataRange().getDisplayValues().slice(1)
-    .filter(function (r) { return r[0] && !r[3].trim(); }).length;
+// Alerts not checked yet. Only the owner's phone gets them.
+function alerts_() {
+  return tab_(ALERTS, ALERT_HEAD).getDataRange().getDisplayValues().map(function (r, i) {
+    return { row: i + 1, at: r[0], phone: r[1], text: r[2], seen: String(r[3] || '').trim() };
+  }).slice(1).filter(function (a) { return a.at && !a.seen; });
+}
+function pending_(phone) { return phone.owner ? alerts_().length : 0; }
+// The owner checked one alert: its row is deleted. Already gone is fine.
+function seen_(req) {
+  var phone = who_(req.token), gone = req.alert || {};
+  if (phone.error) return phone;
+  if (!phone.owner) return { error: 'bad_request' };
+  var hit = alerts_().filter(function (a) { return a.at === gone.at && a.phone === gone.phone && a.text === gone.text; })[0];
+  if (hit) tab_(ALERTS, ALERT_HEAD).deleteRows(hit.row, 1);
+  return { alertList: alerts_().map(function (a) { return { at: a.at, phone: a.phone, text: a.text }; }) };
 }
 
 // ---- Sheet menu ----

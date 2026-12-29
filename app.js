@@ -85,12 +85,12 @@ const find = async p => {
   }
   const same = d.cars.map(c => ({ unit: String(c.unit || ''), note: String(c.note || ''), visitor: c.visitor === true, until: String(c.until || ''), times: Number(c.times) || 0, ...parsePlate(c.plate) })).filter(c => c.last4 === p.last4);
   if (!p.num) {
-    showAlerts(d.alerts);
+    showAlerts(d.alerts, d.alertList);
     return { result: same.length ? 'pick' : 'none', cars: same };
   }
   const near = same.filter(c => c.num === p.num && c.letter === p.letter);
   const cars = near.filter(c => c.region === p.region);
-  showAlerts(d.alerts);
+  showAlerts(d.alerts, d.alertList);
   return { result: cars.length ? cars[0].visitor ? 'visitor' : 'match' : near.length && !p.region ? 'region' : 'none', cars, memos: Array.isArray(d.memos) ? d.memos : null };
 };
 
@@ -616,9 +616,35 @@ const LOGIN = {
   too_many_phones: '연결할 수 있는 폰 수를 넘었습니다. 관리자에게 알려 주세요.',
   no_code: '아직 확인 코드가 정해지지 않았습니다. 관리자에게 알려 주세요.'
 };
-let promptInstall = null, alerts = 0;
+let promptInstall = null, alerts = 0, alertList = null;
 
-function showAlerts(n) { if ((n | 0) !== alerts) { alerts = n | 0; drawSetup(); } }
+function showAlerts(n, list) {
+  const next = Array.isArray(list) ? list : null;
+  if ((n | 0) === alerts && JSON.stringify(next) === JSON.stringify(alertList)) return;
+  alerts = n | 0;
+  alertList = next;
+  drawSetup();
+}
+// Owner's phone only. The X deletes the alert from the sheet.
+const alertsCard = () => {
+  if (!alerts) return null;
+  const title = `확인할 알림이 ${alerts}건 있습니다`;
+  if (!alertList) return section(title, el('p', '', '평소와 다른 사용이 있었습니다. 구글 시트의 "알림" 탭에서 확인해 주세요.'));
+  const err = el('p', 'err');
+  err.setAttribute('role', 'alert');
+  return section(title, ...alertList.map(a => {
+    const x = btn('✕', async () => {
+      x.disabled = true;
+      err.textContent = '';
+      const d = await askSheet({ action: 'seen', token: store.get('token'), alert: a });
+      if (Array.isArray(d.alertList)) return showAlerts(d.alertList.length, d.alertList);
+      x.disabled = false;
+      err.textContent = '알림을 지우지 못했습니다. 인터넷 연결을 확인하고 다시 눌러 주세요.';
+    }, 'ghost');
+    x.setAttribute('aria-label', '확인하고 지우기');
+    return el('div', 'alert', el('p', '', el('b', '', [untilText(a.at), a.phone].filter(Boolean).join(' · ')), el('br'), a.text), x);
+  }), err);
+};
 
 const inAppCard = () => {
   // Chat apps open links in their own browser, where installing is not possible.
@@ -704,7 +730,7 @@ function drawSetup(message) {
   // Keeps what is being typed: the connection cards are only drawn again when they change.
   tools.hidden = !on;
   const cards = !api ? [inAppCard(), linkCard(message)] : !on ? [inAppCard(), codeCard(message), inAppCard() ? null : installCard()]
-    : [alerts ? section(`확인할 알림이 ${alerts}건 있습니다`, el('p', '', '평소와 다른 사용이 있었습니다. 구글 시트의 "알림" 탭에서 확인해 주세요.')) : null, filesCard(), inAppCard() || installCard()];
+    : [alertsCard(), filesCard(), inAppCard() || installCard()];
   setup.replaceChildren(...cards.filter(Boolean));
   const leave = el('button', '', '이 폰의 연결 끊기');
   leave.type = 'button';
