@@ -15,7 +15,7 @@
  * the permission for spreadsheets in general, but only the one saved by setup() is opened.
  */
 
-var VERSION = '19';
+var VERSION = '20';
 var APP_URL = 'https://syntech-3rror.github.io/e1nstower-p4rk/';
 var TZ = 'Asia/Seoul';
 var LIST = '명단', PHONES = '연결된 폰', LOG = '사용 기록', ALERTS = '알림', VISITORS = '미확인 차량', VISITS = '방문차량', CHATS = '카톡 사용자', ASKS = '입주민 신청';
@@ -356,7 +356,7 @@ function visitors_() {
 }
 
 // ---- KakaoTalk: the relay sends the text of one message and the user's opaque key ----
-// Only the menu choice is remembered, for 10 minutes: the plate that follows needs no second question. The answer is { text, buttons: [[label, message]], link: [label, address], linkMore: [label, message], images: [address] }.
+// Only the menu choice is remembered, for 10 minutes: the plate that follows needs no second question. The answer is { text, pick: [[label, message]], buttons: [[label, message]], link: [label, address], linkMore: [label, message], images: [address] }.
 function chat_(req) {
   var all = props_().getProperties(), key = all.chat_key;
   if (!key || req.key !== key || !req.user) return { error: 'auth' };
@@ -364,52 +364,56 @@ function chat_(req) {
   var hash = hash_('kakao ' + req.user), user = chatUser_(hash, all), car = chatPlate_(text);
   // The guide's picture addresses with spaces between. Kakao shows 3 in one answer, the next ones follow by a button. The button is there once they are set.
   var guide = (all.guide || '').split(/\s+/).filter(function (u) { return /^https:\/\//.test(u); });
-  var result = ['신청 결과', '신청 결과'], cancel = ['직전 등록 취소', '직전 등록 취소'];
-  // What can be chosen now. Cancelling is offered only when there is something to cancel.
-  var menu = function (visits, asks) {
-    return [['방문차량 등록', '방문차량 등록'], ['입주민 차량 신청', '입주민 차량 신청'], result, ['내 차량 확인', '내 차량 확인']]
-      .concat(user && chatOpen_(user, visits, asks).length ? [cancel] : [], [['앱 설치', '앱 설치']], guide.length ? [['이용 가이드', '이용 가이드']] : []);
+  var result = ['차량 등록 결과', '차량 등록 결과'], cancel = ['등록·신청 취소', '등록·신청 취소'], home = ['처음으로', '처음으로'];
+  // "pick" is up to 3 large buttons inside the bubble, "buttons" the row under it. KakaoTalk shows only 3 or 4 of the row without scrolling,
+  // so a row stays short: its last button goes back to the first screen, which has everything else.
+  var first = function (text) {
+    return { text: text + '\n\n아래에서 원하시는 항목을 골라 주세요.', pick: [['방문차량 등록', '방문차량 등록'], ['입주민 차량 등록 신청', '입주민 차량 등록 신청'], ['내 차량 확인', '내 차량 확인']],
+      buttons: [result].concat(after().slice(0, -1), [['앱 설치', '앱 설치']], guide.length ? [['이용 가이드', '이용 가이드']] : []) };
   };
+  // A visiting car is registered at once (등록), a resident's car waits for approval (등록 신청). Older names, also in the guide people have, still work when typed.
+  // Cancelling is offered only when there is something to cancel.
+  var after = function (visits, asks) { return (user && chatOpen_(user, visits, asks).length ? [cancel] : []).concat([home]); };
   if (user && user.state !== '사용') return { text: '관리자가 이용을 막았습니다. 관리자에게 문의해 주세요.' };
   // "804호 1234" also reads as a rental car's plate: from someone not confirmed yet it is a unit and a password.
   var login = (!car || !user) && text.match(/^(\d{3,4}) ?호?[ ,]+(\S.*)$/);
-  if (login) return chatLogin_(hash, user, login[1], login[2], menu);
+  if (login) return chatLogin_(hash, user, login[1], login[2], first);
   if (!user) return { text: '아인스타워 입주민만 쓸 수 있습니다.\n\n처음 한 번만 호수와 비밀번호를 띄어 써서 보내 주세요.\n예: 101 비밀번호' };
 
-  if (/취소/.test(text)) return chatCancel_(user, car, text, menu);
+  if (/취소/.test(text)) return chatCancel_(user, car, text, after);
   var visit = /방문/.test(text), listed = /입주민/.test(text), cache = CacheService.getScriptCache();
   if (!car && !/\d{4}/.test(text)) visit !== listed ? cache.put('w_' + hash, visit ? '방문' : '입주민', 600) : cache.remove('w_' + hash);
   if (car && !visit && !listed) { var chosen = cache.get('w_' + hash); visit = chosen === '방문'; listed = chosen === '입주민'; }
   if (/결과/.test(text)) {
     var mine = (asks_() || []).filter(function (a) { return a.from === user.id; }).slice(-3).reverse();
-    return { text: mine.length ? '입주민 차량 신청 결과입니다.\n\n' + mine.map(function (a) { return a.plate + ': ' + (a.state === '대기' ? '승인을 기다리는 중' : a.state); }).join('\n') : '신청한 입주민 차량이 없습니다.', buttons: menu() };
+    return { text: mine.length ? '입주민 차량 등록 결과입니다.\n\n' + mine.map(function (a) { return a.plate + ': ' + (a.state === '대기' ? '승인을 기다리는 중' : a.state); }).join('\n') : '등록을 신청한 입주민 차량이 없습니다.', buttons: after() };
   }
-  if (!car && /(내|본인|등록된) ?차량/.test(text)) return chatCars_(user, menu);
+  if (!car && /(내|본인|등록된) ?차량/.test(text)) return chatCars_(user, after);
   if (!car && guide.length && /가이드|사용법/.test(text)) {
     var part = Math.max(1, Number((text.match(/(\d+)$/) || [])[1]) || 1), next = part * 3 < guide.length;
     if ((part - 1) * 3 >= guide.length) part = 1, next = guide.length > 3;
-    return { text: '이용 가이드입니다.', images: guide.slice(part * 3 - 3, part * 3), buttons: (next ? [['가이드 다음 쪽', '이용 가이드 ' + (part + 1)]] : []).concat(menu()) };
+    return { text: '이용 가이드입니다.', images: guide.slice(part * 3 - 3, part * 3), buttons: (next ? [['가이드 다음 쪽', '이용 가이드 ' + (part + 1)]] : []).concat([home]) };
   }
   // The link lets nobody in without the app's code, which is never sent here.
   // Kakao has no copy button, so the address alone comes in a bubble that can be pressed long.
-  if (!car && /링크/.test(text) && link_()) return { text: link_(), buttons: menu() };
-  if (!car && /설치|어플|앱/.test(text)) return link_() ? { text: '아인스타워 차량 확인 앱입니다.\n\n1. 아래 "앱 열기"를 눌러 주세요. (Chrome 또는 Safari 권장)\n2. 화면 안내대로 설치합니다.\n3. 확인 코드와 호수를 넣습니다. 확인 코드는 관리자에게 받아 주세요. 챗봇 비밀번호와 다릅니다.', link: ['앱 열기', link_()], linkMore: ['앱 링크 받기', '앱 링크 받기'], buttons: menu() } : { text: '설치 링크가 아직 준비되지 않았습니다. 관리자에게 알려 주세요.', buttons: menu() };
+  if (!car && /링크/.test(text) && link_()) return { text: link_(), buttons: [home] };
+  if (!car && /설치|어플|앱/.test(text)) return link_() ? { text: '아인스타워 차량 확인 앱입니다.\n\n1. 아래 "앱 열기"를 눌러 주세요. (Chrome 또는 Safari 권장)\n2. 화면 안내대로 설치합니다.\n3. 확인 코드와 호수를 넣습니다. 확인 코드는 관리자에게 받아 주세요. 챗봇 비밀번호와 다릅니다.', link: ['앱 열기', link_()], linkMore: ['앱 링크 받기', '앱 링크 받기'], buttons: [home] } : { text: '설치 링크가 아직 준비되지 않았습니다. 관리자에게 알려 주세요.', buttons: [home] };
   if (!car) {
-    if (/\d{4}/.test(text)) return { text: '차량번호를 읽지 못했습니다. 앞자리와 한글까지 번호 전체를 보내 주세요.\n예: 123가 4567' };
-    if (visit || listed) return { text: (visit ? '24시간 동안 방문차량으로 등록합니다.' : '입주민 차량으로 신청합니다. 관리자가 승인하면 명단에 들어갑니다.') + '\n\n차량번호 전체를 보내 주세요.\n예: 123가 4567' };
-    return { text: user.unit + '호로 확인됐습니다.\n\n아래에서 원하시는 항목을 골라 주세요.', buttons: menu() };
+    if (/\d{4}/.test(text)) return { text: '차량번호를 읽지 못했습니다. 앞자리와 한글까지 번호 전체를 보내 주세요.\n예: 123가 4567', buttons: [home] };
+    if (visit || listed) return { text: (visit ? '24시간 동안 방문차량으로 등록합니다.' : '입주민 차량 등록을 신청합니다. 관리자가 승인하면 명단에 들어갑니다.') + '\n\n차량번호 전체를 보내 주세요.\n예: 123가 4567', buttons: [home] };
+    return first(user.unit + '호로 확인됐습니다.');
   }
   var plate = (car.region ? car.region + ' ' : '') + car.num + car.letter + ' ' + car.last4;
-  var asVisit = ['방문차량 (24시간)', plate + ' 방문차량 등록'], asListed = ['입주민 차량 신청', plate + ' 입주민 차량 신청'];
-  if (visit === listed) return { text: plate + '\n\n번호가 맞으면 어떻게 등록할지 골라 주세요. 틀리면 번호를 다시 보내 주세요.', buttons: [asVisit, asListed] };
+  var asVisit = ['방문차량 등록 (24시간)', plate + ' 방문차량 등록'], asListed = ['입주민 차량 등록 신청', plate + ' 입주민 차량 등록 신청'];
+  if (visit === listed) return { text: plate + '\n\n번호가 맞으면 어떻게 등록할지 골라 주세요. 틀리면 번호를 다시 보내 주세요.', pick: [asVisit, asListed], buttons: [home] };
   var d = visit ? saveVisit_(user.id, user.unit, car) : applyCar_(user, car, plate);
-  if (d.until) return { text: plate + '\n방문차량으로 등록했습니다.\n\n' + user.unit + '호 방문, ' + d.until.replace(/^\d+-0?(\d+)-0?(\d+) /, '$1월 $2일 ') + '까지', buttons: [cancel] };
+  if (d.until) return { text: plate + '\n방문차량으로 등록했습니다.\n\n' + user.unit + '호 방문, ' + d.until.replace(/^\d+-0?(\d+)-0?(\d+) /, '$1월 $2일 ') + '까지', buttons: [cancel, home] };
   // The relay wakes the owner's phone with "push" after the answer. KakaoTalk never gets it.
-  if (d.asked) return { push: d.fresh && all.push ? JSON.parse(all.push) : null, text: plate + '\n입주민 차량으로 신청했습니다.\n\n관리자가 승인하면 명단에 들어갑니다. 결과는 "신청 결과"를 눌러 확인해 주세요. 그 전에 주차하면 방문차량으로도 등록해 주세요.', buttons: [asVisit, result, cancel] };
+  if (d.asked) return { push: d.fresh && all.push ? JSON.parse(all.push) : null, text: plate + '\n입주민 차량 등록을 신청했습니다.\n\n관리자가 승인하면 명단에 들어갑니다. 결과는 "차량 등록 결과"를 눌러 확인해 주세요. 그 전에 주차하면 방문차량으로도 등록해 주세요.', pick: [asVisit, result, cancel], buttons: [home] };
   return { text: d.error === 'listed' ? plate + '\n이미 등록된 입주민 차량입니다.' :
-    d.error === 'full' ? '입주민 차량은 한 호수에 ' + LIMIT.unitCars + '대까지 신청할 수 있습니다. ' + user.unit + '호는 등록됐거나 승인을 기다리는 차량이 이미 ' + LIMIT.unitCars + '대입니다.\n\n바꿔야 하는 차량이 있으면 관리자에게 알려 주세요.' :
+    d.error === 'full' ? '입주민 차량은 한 호수에 ' + LIMIT.unitCars + '대까지 등록을 신청할 수 있습니다. ' + user.unit + '호는 등록됐거나 승인을 기다리는 차량이 이미 ' + LIMIT.unitCars + '대입니다.\n\n바꿔야 하는 차량이 있으면 관리자에게 알려 주세요.' :
     /_limit$/.test(d.error) ? '오늘 보낼 수 있는 수를 넘었습니다. 내일 다시 하거나 관리자에게 알려 주세요.' :
-    '등록하지 못했습니다. 관리자에게 알려 주세요.' };
+    '등록하지 못했습니다. 관리자에게 알려 주세요.', buttons: [home] };
 }
 // The user's own visiting cars that are still valid and cars still waiting for approval, newest first.
 function chatOpen_(user, visits, asks) {
@@ -420,7 +424,7 @@ function chatOpen_(user, visits, asks) {
 }
 // Cars of the user's unit. The unit is only what the user typed, so a neighbour could name another one:
 // plates that this user did not send in KakaoTalk come without the last two digits.
-function chatCars_(user, menu) {
+function chatCars_(user, after) {
   var visits = visits_() || [], asks = asks_() || [], now = stamp_('yyyy-MM-dd HH:mm'), mine = {}, soon = {};
   asks.forEach(function (a) { var c = chatPlate_(a.plate); if (c && a.from === user.id && a.state === '승인') mine[key_(c)] = 1; });
   var hide = function (plate) { return plate.replace(/\d\d$/, '••'); };
@@ -436,11 +440,11 @@ function chatCars_(user, menu) {
     return (v.own ? v.plate : hide(v.plate)) + (v.until === NO_END ? '' : ' (' + v.until.replace(/^\d+-0?(\d+)-0?(\d+) /, '$1월 $2일 ') + '까지)');
   });
   return { text: user.unit + '호 차량입니다.\n\n[입주민 차량]\n' + (listed.join('\n') || '등록된 차량이 없습니다.') + '\n\n[방문차량]\n' + (guests.join('\n') || '등록된 차량이 없습니다.') +
-    '\n\n' + (/••/.test(listed.concat(guests).join()) ? '직접 카카오톡으로 등록한 차량만 번호가 모두 보입니다. ' : '') + '빠졌거나 잘못된 차량이 있으면 관리자에게 알려 주세요.', buttons: menu(visits, asks) };
+    '\n\n' + (/••/.test(listed.concat(guests).join()) ? '직접 카카오톡으로 등록한 차량만 번호가 모두 보입니다. ' : '') + '빠졌거나 잘못된 차량이 있으면 관리자에게 알려 주세요.', buttons: after(visits, asks) };
 }
 // The user picks which one to cancel.
 // The row stays with "취소" in it, so a car cannot be registered and wiped from the record.
-function chatCancel_(user, car, text, menu) {
+function chatCancel_(user, car, text, after) {
   var now = stamp_('yyyy-MM-dd HH:mm'), open = chatOpen_(user), seen = {};
   if (car) {
     var gone = open.filter(function (o) { return o.key === key_(car) && o.visit === /방문/.test(text); });
@@ -449,12 +453,16 @@ function chatCancel_(user, car, text, menu) {
       if (o.visit) book_().getSheetByName(VISITS).getRange(o.row, 5).setValue('취소');
       else book_().getSheetByName(ASKS).getRange(o.row, 5, 1, 2).setValues([['취소', now]]);
     });
-    if (gone.length) return { text: gone[0].plate + '\n' + (gone[0].visit ? '방문차량 등록을' : '입주민 차량 신청을') + ' 취소했습니다.', buttons: menu() };
+    if (gone.length) return { text: gone[0].plate + '\n' + (gone[0].visit ? '방문차량 등록을' : '입주민 차량 등록 신청을') + ' 취소했습니다.', buttons: after() };
   }
-  var cars = open.filter(function (o) { var k = o.key + o.visit; return !seen[k] && (seen[k] = true); }).slice(0, 10); // Kakao shows 10 buttons
-  var none = car ? '이미 취소됐거나 끝난 등록입니다.' : '';
-  if (!cars.length) return { text: none || '취소할 등록이 없습니다.', buttons: menu() };
-  return { text: (none ? none + '\n\n' : '') + '취소할 차량을 골라 주세요.', buttons: cars.map(function (o) { return [o.plate + (o.visit ? ' 방문' : ' 신청'), o.plate + (o.visit ? ' 방문차량' : ' 입주민 차량') + ' 취소']; }) };
+  var cars = open.filter(function (o) { var k = o.key + o.visit; return !seen[k] && (seen[k] = true); }).slice(0, 9);
+  var none = car ? '이미 취소됐거나 끝난 등록 또는 신청입니다.' : '';
+  if (!cars.length) return { text: none || '취소할 등록이나 신청이 없습니다.', buttons: after() };
+  // A button holds 14 letters, so what each car is stands in the text. A car that is both keeps the two apart on the buttons.
+  var kind = function (o) { return o.visit ? '방문차량 등록' : '입주민 차량 등록 신청'; };
+  var list = cars.map(function (o) { return o.plate + ': ' + kind(o); }).join('\n');
+  cars = cars.map(function (o) { return [o.plate + (!seen[o.key + !o.visit] ? ' 취소' : o.visit ? ' 방문' : ' 신청'), o.plate + ' ' + kind(o) + ' 취소']; });
+  return { text: (none ? none + '\n\n' : '') + '취소할 차량을 골라 주세요.\n\n' + list, pick: cars.slice(0, 3), buttons: cars.slice(3).concat([['처음으로', '처음으로']]) };
 }
 function chatUser_(hash, all) {
   var id = '';
@@ -466,7 +474,7 @@ function chatUser_(hash, all) {
   return null;
 }
 // The unit is what the resident typed. The password shows only that the resident was told it.
-function chatLogin_(hash, user, unit, code, menu) {
+function chatLogin_(hash, user, unit, code, first) {
   var cache = CacheService.getScriptCache(), p = props_(), day = stamp_('yyyy-MM-dd');
   var fails = Number(cache.get('c_' + hash) || 0), wrong = (p.getProperty('chat_wrong') || '').split(' ');
   var today = wrong[0] === day ? Number(wrong[1]) : 0, locked = { text: '비밀번호가 여러 번 틀려 잠시 막았습니다. 내일 다시 하거나 관리자에게 문의해 주세요.' };
@@ -491,7 +499,7 @@ function chatLogin_(hash, user, unit, code, menu) {
     p.setProperty('k_' + id, hash);
     alert_(id, '새 카톡 사용자가 확인됐습니다. ' + unit + '호로 적었습니다.' + (known_(unit) ? '' : ' 명단에 없는 호수입니다.'));
   }
-  return { text: unit + '호 입주민으로 확인됐습니다. 다음부터는 비밀번호를 묻지 않습니다.\n\n아래에서 원하시는 항목을 골라 주세요.', buttons: menu() };
+  return first(unit + '호 입주민으로 확인됐습니다. 다음부터는 비밀번호를 묻지 않습니다.');
 }
 function chatPlate_(text) {
   var s = text.replace(/입주민|방문|차량|차|등록|신청|취소|번호/g, '').replace(/[\s·.,\-]/g, '');
